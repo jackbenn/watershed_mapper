@@ -32,16 +32,17 @@ def cmd_render(args: argparse.Namespace) -> None:
     result    = hydrology.compute_all(elevation)
 
     render_module.render(
-        elevation  = elevation,
-        h_dist     = result['h_dist'],
-        v_dist     = result['v_dist'],
+        elevation   = elevation,
+        h_dist      = result['h_dist'],
+        v_dist      = result['v_dist'],
         output_path = args.output,
-        width_px   = args.width,
-        height_px  = args.height,
-        threshold  = args.line_threshold,
-        scale      = args.line_scale,
-        max_width  = args.line_max_width,
-        colormap   = args.colormap,
+        width_px    = args.width,
+        height_px   = args.height,
+        threshold   = args.line_threshold,
+        scale       = args.line_scale,
+        max_width   = args.line_max_width,
+        colormap    = args.colormap,
+        smoothing   = args.smoothing,
     )
     print(f'Saved {args.output}', file=sys.stderr)
 
@@ -117,6 +118,15 @@ def main() -> None:
     rend.add_argument(
         '--colormap', default='terrain',
         help='Matplotlib colormap name for the elevation background (default: terrain)',
+    )
+    rend.add_argument(
+        '--smoothing', type=int, default=2, dest='smoothing',
+        metavar='N',
+        help=(
+            'Chaikin smoothing iterations applied to boundary lines '
+            '(0 = off, default: 2). Higher values produce smoother curves '
+            'but move lines slightly away from exact cell edges.'
+        ),
     )
 
     args = parser.parse_args()

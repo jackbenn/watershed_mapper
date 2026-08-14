@@ -1,5 +1,7 @@
 """Render a watershed map to a PNG file using matplotlib."""
 
+from collections import defaultdict
+
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
@@ -18,7 +20,7 @@ def _line_widths(
     """
     Map an array of river distances to line widths.
 
-        width(d) = 0                                    if d < threshold
+        width(d) = 0                                         if d < threshold
                  = max_width × (1 − exp(−(d−threshold)/scale))  otherwise
 
     np.inf distances (cross-watershed pairs) naturally evaluate to max_width
@@ -66,6 +68,174 @@ def _auto_params(
     return threshold, scale
 
 
+# ── Chaikin corner-cutting ────────────────────────────────────────────────────
+#
+# Both variants work on a list of (x, y) points with a parallel list of
+# per-point widths. Widths are interpolated along with positions so that
+# the smooth curve still reflects the original line-weight data.
+
+def _chaikin_open(pts: list, pt_widths: list, iterations: int) -> tuple[list, list]:
+    """
+    Chaikin's algorithm for an open polyline.
+    Endpoints are kept fixed; interior corners are smoothed.
+    """
+    for _ in range(iterations):
+        if len(pts) <= 2:
+            break
+        n = len(pts)
+        new_pts = [pts[0]]
+        new_w   = [pt_widths[0]]
+        for i in range(n - 1):
+            p0, p1 = pts[i], pts[i + 1]
+            w0, w1 = pt_widths[i], pt_widths[i + 1]
+            Q  = (0.75*p0[0] + 0.25*p1[0],  0.75*p0[1] + 0.25*p1[1])
+            R  = (0.25*p0[0] + 0.75*p1[0],  0.25*p0[1] + 0.75*p1[1])
+            wQ = 0.75*w0 + 0.25*w1
+            wR = 0.25*w0 + 0.75*w1
+            if i == n - 2:           # last segment: add Q then keep endpoint
+                new_pts.append(Q);        new_w.append(wQ)
+                new_pts.append(pts[-1]);  new_w.append(pt_widths[-1])
+            elif i == 0:             # first segment: skip Q (near fixed start)
+                new_pts.append(R);        new_w.append(wR)
+            else:
+                new_pts.append(Q);        new_w.append(wQ)
+                new_pts.append(R);        new_w.append(wR)
+        pts, pt_widths = new_pts, new_w
+    return pts, pt_widths
+
+
+def _chaikin_closed(pts: list, pt_widths: list, iterations: int) -> tuple[list, list]:
+    """
+    Chaikin's algorithm for a closed polyline (pts[0] == pts[-1]).
+    All corners are smoothed uniformly; no fixed endpoints.
+    """
+    pts       = list(pts[:-1])       # drop repeated closing point
+    pt_widths = list(pt_widths[:-1])
+    for _ in range(iterations):
+        n = len(pts)
+        new_pts = []
+        new_w   = []
+        for i in range(n):
+            p0, p1 = pts[i], pts[(i + 1) % n]
+            w0, w1 = pt_widths[i], pt_widths[(i + 1) % n]
+            new_pts += [
+                (0.75*p0[0] + 0.25*p1[0],  0.75*p0[1] + 0.25*p1[1]),  # Q
+                (0.25*p0[0] + 0.75*p1[0],  0.25*p0[1] + 0.75*p1[1]),  # R
+            ]
+            new_w += [0.75*w0 + 0.25*w1,  0.25*w0 + 0.75*w1]
+        pts, pt_widths = new_pts, new_w
+    pts.append(pts[0])               # re-close
+    pt_widths.append(pt_widths[0])
+    return pts, pt_widths
+
+
+# ── Boundary path tracing ─────────────────────────────────────────────────────
+
+def _build_paths(
+    h_dist: np.ndarray,
+    v_dist: np.ndarray,
+    threshold: float,
+    scale: float,
+    max_width: float,
+    R: int,
+    C: int,
+    smoothing: int = 2,
+) -> tuple[list, list]:
+    """
+    Build boundary edges, trace connected polylines through the corner graph,
+    apply Chaikin smoothing, and return (segments, widths) for LineCollection.
+
+    Cell (r, c) occupies x∈[c, c+1], y∈[R-r-1, R-r] in figure coordinates.
+    Boundary edges sit on the shared edge between two adjacent cells:
+      • horizontal pair (r,c)↔(r,c+1)  →  vertical   edge at x = c+1
+      • vertical   pair (r,c)↔(r+1,c)  →  horizontal edge at y = R-r-1
+
+    Tracing connected polylines (rather than drawing each edge independently)
+    lets Chaikin smoothing round staircase corners into smooth diagonals.
+    """
+    hw = _line_widths(h_dist, threshold, scale, max_width)
+    vw = _line_widths(v_dist, threshold, scale, max_width)
+
+    # ── Collect boundary edges ────────────────────────────────────────────
+    edges: list[tuple] = []                  # (p1, p2, width)
+    adj: dict = defaultdict(list)            # corner → [(other, width, edge_idx)]
+
+    def add_edge(p1, p2, w):
+        idx = len(edges)
+        edges.append((p1, p2, w))
+        adj[p1].append((p2, w, idx))
+        adj[p2].append((p1, w, idx))
+
+    for r in range(R):
+        for c in range(C - 1):
+            w = hw[r, c]
+            if w > 0.0:
+                add_edge((c + 1, R - r - 1), (c + 1, R - r), w)
+
+    for r in range(R - 1):
+        for c in range(C):
+            w = vw[r, c]
+            if w > 0.0:
+                add_edge((c, R - r - 1), (c + 1, R - r - 1), w)
+
+    if not edges:
+        return [], []
+
+    # ── Trace paths through the corner adjacency graph ────────────────────
+    # Greedy DFS: at each step follow the unique unvisited edge; stop at dead
+    # ends and junctions (degree ≠ 1 after removing visited edges).
+    # Starting from degree-1 corners first ensures open-path endpoints are
+    # correctly identified before interior degree-2 chains are entered.
+    visited: set = set()
+    raw_paths: list = []   # each entry: (pts, seg_widths)
+
+    for corner in sorted(adj.keys(), key=lambda c: len(adj[c])):
+        for (nb, w, eidx) in adj[corner]:
+            if eidx in visited:
+                continue
+            pts        = [corner, nb]
+            seg_widths = [w]
+            visited.add(eidx)
+            cur = nb
+            while True:
+                unvisited = [(n2, w2, ei) for n2, w2, ei in adj[cur]
+                             if ei not in visited]
+                if len(unvisited) != 1:
+                    break          # junction or dead end — stop this path
+                n2, w2, ei = unvisited[0]
+                visited.add(ei)
+                pts.append(n2)
+                seg_widths.append(w2)
+                cur = n2
+            raw_paths.append((pts, seg_widths))
+
+    # ── Smooth and emit LineCollection segments ───────────────────────────
+    all_segs:   list = []
+    all_widths: list = []
+
+    for pts, seg_widths in raw_paths:
+        # Convert per-segment widths to per-point widths for smooth interpolation
+        n = len(seg_widths)
+        if n == 1:
+            pt_widths = [seg_widths[0], seg_widths[0]]
+        else:
+            pt_widths = [seg_widths[0]]
+            for i in range(1, n):
+                pt_widths.append(0.5 * (seg_widths[i - 1] + seg_widths[i]))
+            pt_widths.append(seg_widths[-1])
+
+        if smoothing > 0:
+            is_closed = (pts[0] == pts[-1])
+            smooth_fn = _chaikin_closed if is_closed else _chaikin_open
+            pts, pt_widths = smooth_fn(pts, pt_widths, smoothing)
+
+        for i in range(len(pts) - 1):
+            all_segs.append([pts[i], pts[i + 1]])
+            all_widths.append(0.5 * (pt_widths[i] + pt_widths[i + 1]))
+
+    return all_segs, all_widths
+
+
 # ── Main render function ──────────────────────────────────────────────────────
 
 def render(
@@ -79,6 +249,7 @@ def render(
     scale: float | None = None,
     max_width: float = 3.0,
     colormap: str = 'terrain',
+    smoothing: int = 2,
 ) -> None:
     """
     Render the watershed map to a PNG.
@@ -94,6 +265,7 @@ def render(
     scale       : controls how quickly lines reach max_width (auto if None)
     max_width   : maximum line width in points
     colormap    : matplotlib colormap name for the elevation background
+    smoothing   : Chaikin iterations for boundary smoothing (0 = off, default 2)
     """
     R, C = elevation.shape
 
@@ -108,9 +280,8 @@ def render(
     fig_h = height_px / dpi
 
     fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=dpi)
-    ax.set_position([0, 0, 1, 1])   # fill the figure
+    ax.set_position([0, 0, 1, 1])
 
-    # ── Background: elevation colourmap ──────────────────────────────────
     ax.imshow(
         elevation,
         cmap=colormap,
@@ -120,49 +291,12 @@ def render(
         zorder=0,
     )
 
-    # ── Build line segments ───────────────────────────────────────────────
-    # Lines are drawn along the *shared edge* between two cells, not between
-    # their centres. This makes them appear as dividing boundaries rather
-    # than connections.
-    #
-    # Cell (r, c) occupies the rectangle x∈[c, c+1], y∈[R-r-1, R-r]
-    # (row 0 at the top, row R-1 at the bottom).
-    #
-    # Horizontal pair (r,c)↔(r,c+1): shared edge is the VERTICAL segment
-    #   at x = c+1, from y = R-r-1 to y = R-r.
-    # Vertical pair (r,c)↔(r+1,c): shared edge is the HORIZONTAL segment
-    #   at y = R-r-1, from x = c to x = c+1.
-
-    segments: list = []
-    widths:   list = []
-
-    # Horizontal pairs: (r,c) ↔ (r, c+1)  →  vertical boundary at x = c+1
-    hw = _line_widths(h_dist, threshold, scale, max_width)
-    for r in range(R):
-        for c in range(C - 1):
-            w = hw[r, c]
-            if w > 0.0:
-                x = c + 1
-                segments.append([(x, R - r - 1), (x, R - r)])
-                widths.append(w)
-
-    # Vertical pairs: (r,c) ↔ (r+1, c)  →  horizontal boundary at y = R-r-1
-    vw = _line_widths(v_dist, threshold, scale, max_width)
-    for r in range(R - 1):
-        for c in range(C):
-            w = vw[r, c]
-            if w > 0.0:
-                y = R - r - 1
-                segments.append([(c, y), (c + 1, y)])
-                widths.append(w)
+    segments, widths = _build_paths(
+        h_dist, v_dist, threshold, scale, max_width, R, C, smoothing
+    )
 
     if segments:
-        lc = LineCollection(
-            segments,
-            linewidths=widths,
-            colors='black',
-            zorder=1,
-        )
+        lc = LineCollection(segments, linewidths=widths, colors='black', zorder=1)
         ax.add_collection(lc)
 
     ax.set_xlim(0, C)
