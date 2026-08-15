@@ -71,7 +71,7 @@ def main() -> None:
     gen.add_argument(
         '--roughness', type=float, default=0.5,
         metavar='R',
-        help='Terrain roughness in [0.0, 1.0]; higher = more jagged (default: 0.5)',
+        help='Fractal roughness; 0.0 = smooth Brownian, 1.0 = scale-invariant, >1.0 = very jagged (default: 0.5)',
     )
     gen.add_argument(
         '--output', type=str, default=None,

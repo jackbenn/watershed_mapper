@@ -24,7 +24,13 @@ def generate(
     ----------
     size      : requested grid side length; silently rounded up to 2^k + 1
     seed      : integer RNG seed for reproducibility (None = random)
-    roughness : controls fractal dimension; 0.0 = very smooth, 1.0 = jagged
+    roughness : controls fractal dimension.  At each refinement level the
+                perturbation scale is multiplied by 2^(roughness−1).
+                0.0 = smooth (standard Brownian, scale halves each level);
+                1.0 = scale-invariant (noise equal at all levels, very rough);
+                >1.0 = fine-scale noise dominates, extremely jagged.
+                Negative values produce very smooth terrain.
+                Default 0.5 gives typical mountain-like fractal terrain.
 
     Returns
     -------
@@ -78,7 +84,7 @@ def generate(
                     neighbors.append(grid[r, c + half])
                 grid[r, c] = float(np.mean(neighbors)) + rng.uniform(-scale, scale)
 
-        scale *= 2.0 ** (-roughness)
+        scale *= 2.0 ** (roughness - 1.0)
         step = half
 
     # Normalise to [0, 1]

@@ -40,7 +40,7 @@ stdout (or a file).
 |---|---|---|
 | `--size N` | 65 | Grid side length. Rounded up to nearest 2^k+1 (e.g. 33, 65, 129, 257). |
 | `--seed N` | random | Integer seed for reproducibility. |
-| `--roughness R` | 0.5 | Terrain roughness in [0.0, 1.0]. Higher = more jagged. |
+| `--roughness R` | 0.5 | Fractal roughness. 0.0 = smooth Brownian; 1.0 = scale-invariant (very rough); >1.0 = extremely jagged. Negative = very smooth. |
 | `--output FILE` | stdout | Write to file instead of stdout. |
 
 ```bash
