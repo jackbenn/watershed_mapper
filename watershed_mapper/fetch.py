@@ -1,0 +1,266 @@
+"""Download and cache NHDPlus data for a region.
+
+Data is fetched from USGS web services via pynhd and saved as GeoPackage
+files in the specified output directory. Subsequent runs read from cache
+without re-downloading.
+
+Output files
+------------
+flowlines.gpkg    — NHDFlowline reaches with comid, tocomid, lengthkm
+catchments.gpkg   — NHDPlusCatchment polygons with featureid (= comid)
+waterbodies.gpkg  — NHDWaterbody polygons with ftype, fcode, areasqkm
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from typing import Optional
+
+
+# ── Public API ────────────────────────────────────────────────────────────────
+
+def fetch_region(
+    output_dir: str,
+    huc: Optional[str] = None,
+    bbox: Optional[tuple[float, float, float, float]] = None,
+) -> None:
+    """
+    Download NHDPlus flowlines, catchments, and waterbodies for a region.
+
+    Exactly one of `huc` or `bbox` must be provided.
+
+    Parameters
+    ----------
+    output_dir : directory to write (and cache) the GeoPackage files
+    huc        : HUC-8 code string (e.g. '02040101').
+    bbox       : (lon_min, lat_min, lon_max, lat_max) in WGS-84 degrees
+    """
+    if (huc is None) == (bbox is None):
+        raise ValueError("Provide exactly one of --huc or --bbox")
+
+    try:
+        import pynhd
+        import geopandas as gpd
+    except ImportError as e:
+        print(f"Missing dependency: {e}. Run: pip install pynhd geopandas", file=sys.stderr)
+        raise SystemExit(1)
+
+    os.makedirs(output_dir, exist_ok=True)
+
+    fl_path  = os.path.join(output_dir, "flowlines.gpkg")
+    cat_path = os.path.join(output_dir, "catchments.gpkg")
+    wb_path  = os.path.join(output_dir, "waterbodies.gpkg")
+
+    cached = all(os.path.exists(p) for p in (fl_path, cat_path, wb_path))
+    if cached:
+        print(f"Cache found in {output_dir!r}; skipping download.", file=sys.stderr)
+        return
+
+    # ── Resolve query geometry ────────────────────────────────────────────
+    if huc is not None:
+        print(f"Looking up HUC-8 boundary for {huc!r} …", file=sys.stderr)
+        geom = _huc8_geometry(huc, pynhd)
+        print(f"Fetching NHDPlus data within HUC {huc!r} …", file=sys.stderr)
+        flowlines, catchments, waterbodies = _fetch_by_geom(geom, pynhd)
+    else:
+        print(f"Fetching NHDPlus data for bbox {bbox} …", file=sys.stderr)
+        flowlines, catchments, waterbodies = _fetch_by_bbox(bbox, pynhd)
+
+    # ── Normalise columns ─────────────────────────────────────────────────
+    flowlines  = _normalise_flowlines(flowlines)
+    catchments = _normalise_catchments(catchments)
+    if waterbodies is not None and len(waterbodies) > 0:
+        waterbodies = _normalise_waterbodies(waterbodies)
+    else:
+        waterbodies = _empty_waterbodies(flowlines.crs)
+
+    # ── Enrich tocomid from NHDPlus VAA (WFS omits topology) ─────────────
+    if flowlines["tocomid"].eq(0).all():
+        print("Enriching topology from NHDPlus VAA …", file=sys.stderr)
+        flowlines = _enrich_tocomid(flowlines, pynhd)
+
+    # ── Write GeoPackages ─────────────────────────────────────────────────
+    flowlines.to_file(fl_path,   driver="GPKG")
+    catchments.to_file(cat_path, driver="GPKG")
+    waterbodies.to_file(wb_path, driver="GPKG")
+
+    print(
+        f"Saved {len(flowlines)} reaches, {len(catchments)} catchments, "
+        f"{len(waterbodies)} waterbodies → {output_dir!r}",
+        file=sys.stderr,
+    )
+
+
+# ── Geometry resolution ───────────────────────────────────────────────────────
+
+def _huc8_geometry(huc: str, pynhd) -> "Polygon":
+    """
+    Fetch the WBD HUC-8 boundary polygon for a given HUC-8 code.
+    Works for 8-digit HUC codes; pads shorter codes to 8 digits if needed.
+    """
+    huc8 = huc.ljust(8, "0")[:8]
+    wd = pynhd.WaterData("huc08")
+    gdf = wd.byid("huc8", huc8)
+    if len(gdf) == 0:
+        raise ValueError(f"No HUC-8 boundary found for {huc8!r}")
+    return gdf.geometry.iloc[0]
+
+
+def _fetch_by_geom(geom, pynhd) -> tuple:
+    """Fetch NHDPlus data within a shapely geometry."""
+    fl  = pynhd.WaterData("nhdflowline_network").bygeom(geom)
+    cat = pynhd.WaterData("catchmentsp").bygeom(geom)
+    try:
+        wb = pynhd.WaterData("nhdwaterbody").bygeom(geom)
+    except Exception:
+        wb = None
+    return fl, cat, wb
+
+
+def _fetch_by_bbox(bbox: tuple[float, float, float, float], pynhd) -> tuple:
+    """Fetch NHDPlus data within a WGS-84 bounding box."""
+    fl  = pynhd.WaterData("nhdflowline_network").bybox(bbox)
+    cat = pynhd.WaterData("catchmentsp").bybox(bbox)
+    try:
+        wb = pynhd.WaterData("nhdwaterbody").bybox(bbox)
+    except Exception:
+        wb = None
+    return fl, cat, wb
+
+
+# ── Topology enrichment via VAA ──────────────────────────────────────────────
+
+def _enrich_tocomid(flowlines: "gpd.GeoDataFrame", pynhd) -> "gpd.GeoDataFrame":
+    """
+    The WFS nhdflowline_network layer does not include tocomid.
+    Reconstruct it from NHDPlus Value-Added Attributes via hydroseq/dnhydroseq.
+
+    nhdplus_vaa() downloads the full US VAA (cached after first call).
+    We filter to just our comids, build a hydroseq→comid lookup, then map
+    dnhydroseq → tocomid.  Reaches whose downstream reach is outside the
+    local network get tocomid=0 (treated as outlets).
+    """
+    vaa = pynhd.nhdplus_vaa()
+
+    our_comids = set(flowlines["comid"].astype(int))
+    local = vaa[vaa["comid"].isin(our_comids)][["comid", "hydroseq", "dnhydroseq"]].copy()
+
+    hs_to_comid: dict[int, int] = dict(zip(local["hydroseq"].astype(int), local["comid"].astype(int)))
+    comid_to_tocomid: dict[int, int] = {}
+    for _, row in local.iterrows():
+        dn_hs = int(row["dnhydroseq"])
+        comid_to_tocomid[int(row["comid"])] = hs_to_comid.get(dn_hs, 0)
+
+    flowlines = flowlines.copy()
+    flowlines["tocomid"] = flowlines["comid"].astype(int).map(comid_to_tocomid).fillna(0).astype(int)
+    n_connected = int((flowlines["tocomid"] != 0).sum())
+    print(f"  tocomid: {n_connected}/{len(flowlines)} reaches have a downstream neighbour", file=sys.stderr)
+    return flowlines
+
+
+# ── Column normalisation ──────────────────────────────────────────────────────
+
+def _normalise_flowlines(gdf: "gpd.GeoDataFrame") -> "gpd.GeoDataFrame":
+    """Ensure required columns: comid, tocomid, lengthkm, geometry."""
+    gdf = gdf.copy()
+    cols_lower = {c.lower(): c for c in gdf.columns}
+
+    for target in ("comid", "tocomid", "lengthkm"):
+        if target not in gdf.columns and target in cols_lower:
+            gdf = gdf.rename(columns={cols_lower[target]: target})
+
+    if "tocomid" not in gdf.columns:
+        gdf["tocomid"] = 0
+
+    gdf["comid"]   = gdf["comid"].astype(int)
+    gdf["tocomid"] = gdf["tocomid"].fillna(0).astype(int)
+
+    if "lengthkm" not in gdf.columns:
+        # Fall back to computing from geometry (projected)
+        gdf["lengthkm"] = gdf["geometry"].to_crs("EPSG:5070").length / 1000.0
+
+    keep = [c for c in ("comid", "tocomid", "lengthkm", "geometry") if c in gdf.columns]
+    return gdf[keep]
+
+
+def _normalise_catchments(gdf: "gpd.GeoDataFrame") -> "gpd.GeoDataFrame":
+    """Ensure required columns: featureid (int), geometry."""
+    gdf = gdf.copy()
+    cols_lower = {c.lower(): c for c in gdf.columns}
+
+    if "featureid" not in gdf.columns:
+        for alias in ("featureid", "comid", "reachcode"):
+            if alias in cols_lower:
+                gdf = gdf.rename(columns={cols_lower[alias]: "featureid"})
+                break
+
+    gdf["featureid"] = gdf["featureid"].astype(int)
+
+    keep = [c for c in ("featureid", "geometry") if c in gdf.columns]
+    return gdf[keep]
+
+
+def _normalise_waterbodies(gdf: "gpd.GeoDataFrame") -> "gpd.GeoDataFrame":
+    """Ensure required columns: ftype, fcode, areasqkm, geometry."""
+    gdf = gdf.copy()
+    cols_lower = {c.lower(): c for c in gdf.columns}
+
+    for target in ("ftype", "fcode", "areasqkm"):
+        if target not in gdf.columns and target in cols_lower:
+            gdf = gdf.rename(columns={cols_lower[target]: target})
+
+    # ftype is a string (e.g. "LakePond"); fcode is numeric
+    if "ftype" in gdf.columns:
+        gdf["ftype"] = gdf["ftype"].fillna("").astype(str)
+    if "fcode" in gdf.columns:
+        gdf["fcode"] = gdf["fcode"].fillna(0).astype(int)
+
+    if "areasqkm" not in gdf.columns:
+        gdf["areasqkm"] = gdf["geometry"].to_crs("EPSG:6933").area / 1e6
+
+    keep = [c for c in ("ftype", "fcode", "areasqkm", "geometry") if c in gdf.columns]
+    return gdf[keep]
+
+
+def _empty_waterbodies(crs) -> "gpd.GeoDataFrame":
+    import geopandas as gpd
+    gdf = gpd.GeoDataFrame(
+        columns=["ftype", "fcode", "areasqkm", "geometry"],
+        geometry="geometry",
+    )
+    if crs is not None:
+        gdf = gdf.set_crs(crs)
+    return gdf
+
+
+# ── Cache-read helpers (used by other modules) ────────────────────────────────
+
+def load_cached(output_dir: str) -> tuple:
+    """
+    Load GeoPackage files written by fetch_region().
+    Returns (flowlines, catchments, waterbodies) as GeoDataFrames.
+    """
+    try:
+        import geopandas as gpd
+    except ImportError as e:
+        print(f"Missing dependency: {e}", file=sys.stderr)
+        raise SystemExit(1)
+
+    fl_path  = os.path.join(output_dir, "flowlines.gpkg")
+    cat_path = os.path.join(output_dir, "catchments.gpkg")
+    wb_path  = os.path.join(output_dir, "waterbodies.gpkg")
+
+    for p in (fl_path, cat_path):
+        if not os.path.exists(p):
+            print(
+                f"Cache file not found: {p!r}. Run `watershed-mapper fetch` first.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+
+    flowlines   = gpd.read_file(fl_path)
+    catchments  = gpd.read_file(cat_path)
+    waterbodies = gpd.read_file(wb_path) if os.path.exists(wb_path) else gpd.GeoDataFrame()
+
+    return flowlines, catchments, waterbodies

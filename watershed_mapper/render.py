@@ -1,15 +1,22 @@
-"""Render a watershed map to a PNG file using matplotlib."""
+"""
+Render a vector watershed map from adjacency edges to a PNG.
 
-from collections import defaultdict
+Line widths encode river distance: thin lines near confluences (low distance),
+thick lines near watershed divides (high distance or inf for cross-watershed
+boundaries).  The line-width mapping and Chaikin smoothing functions are
+preserved from the raster render pipeline.
+"""
+
+from __future__ import annotations
 
 import numpy as np
 import matplotlib
-matplotlib.use('Agg')
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection
 
 
-# ── Line-width mapping ────────────────────────────────────────────────────────
+# ── Line-width mapping (copied from raster render.py) ────────────────────────
 
 def _line_widths(
     distances: np.ndarray,
@@ -20,11 +27,10 @@ def _line_widths(
     """
     Map an array of river distances to line widths.
 
-        width(d) = 0                                         if d < threshold
+        width(d) = 0                                            if d < threshold
                  = max_width × (1 − exp(−(d−threshold)/scale))  otherwise
 
-    np.inf distances (cross-watershed pairs) naturally evaluate to max_width
-    since exp(−∞) = 0.
+    np.inf distances (cross-watershed pairs) naturally evaluate to max_width.
     """
     widths = np.zeros_like(distances, dtype=np.float64)
     mask = distances >= threshold
@@ -33,52 +39,38 @@ def _line_widths(
     return widths
 
 
-def _auto_params(
-    h_dist: np.ndarray,
-    v_dist: np.ndarray,
-) -> tuple[float, float]:
+def _auto_params(distances: np.ndarray) -> tuple[float, float]:
     """
     Choose threshold and scale automatically from the distribution of finite
     river distances.
 
-    threshold = 25th percentile of finite distances
-    scale     = chosen so that the median finite distance maps to 50% of
-                max_width  (i.e. f(x) = 0.5  →  x = ln 2)
+    threshold = 50th percentile — half of borders are invisible (below threshold),
+                concentrating visible lines on the more significant divides.
+    scale     = chosen so that the 75th percentile maps to 50% of max_width,
+                spreading the visible gradient across the upper half of the
+                distance distribution.
     """
-    finite = np.concatenate([
-        h_dist[np.isfinite(h_dist)].ravel(),
-        v_dist[np.isfinite(v_dist)].ravel(),
-    ])
+    finite = distances[np.isfinite(distances)]
     if len(finite) == 0:
         return 0.0, 1.0
 
-    threshold = float(np.percentile(finite, 25))
-    median    = float(np.median(finite))
+    threshold = float(np.percentile(finite, 50))
+    p75       = float(np.percentile(finite, 75))
 
-    above = finite[finite > threshold]
-    if len(above) == 0 or median <= threshold:
+    if p75 <= threshold:
         scale = 1.0
     else:
-        # 1 − exp(−(median − threshold) / scale) = 0.5
-        # → scale = (median − threshold) / ln(2)
-        scale = (median - threshold) / np.log(2.0)
+        scale = (p75 - threshold) / np.log(2.0)
         if scale <= 0.0:
             scale = 1.0
 
     return threshold, scale
 
 
-# ── Chaikin corner-cutting ────────────────────────────────────────────────────
-#
-# Both variants work on a list of (x, y) points with a parallel list of
-# per-point widths. Widths are interpolated along with positions so that
-# the smooth curve still reflects the original line-weight data.
+# ── Chaikin corner-cutting (copied from raster render.py) ────────────────────
 
 def _chaikin_open(pts: list, pt_widths: list, iterations: int) -> tuple[list, list]:
-    """
-    Chaikin's algorithm for an open polyline.
-    Endpoints are kept fixed; interior corners are smoothed.
-    """
+    """Chaikin's algorithm for an open polyline. Endpoints are kept fixed."""
     for _ in range(iterations):
         if len(pts) <= 2:
             break
@@ -92,10 +84,10 @@ def _chaikin_open(pts: list, pt_widths: list, iterations: int) -> tuple[list, li
             R  = (0.25*p0[0] + 0.75*p1[0],  0.25*p0[1] + 0.75*p1[1])
             wQ = 0.75*w0 + 0.25*w1
             wR = 0.25*w0 + 0.75*w1
-            if i == n - 2:           # last segment: add Q then keep endpoint
+            if i == n - 2:
                 new_pts.append(Q);        new_w.append(wQ)
                 new_pts.append(pts[-1]);  new_w.append(pt_widths[-1])
-            elif i == 0:             # first segment: skip Q (near fixed start)
+            elif i == 0:
                 new_pts.append(R);        new_w.append(wR)
             else:
                 new_pts.append(Q);        new_w.append(wQ)
@@ -105,11 +97,8 @@ def _chaikin_open(pts: list, pt_widths: list, iterations: int) -> tuple[list, li
 
 
 def _chaikin_closed(pts: list, pt_widths: list, iterations: int) -> tuple[list, list]:
-    """
-    Chaikin's algorithm for a closed polyline (pts[0] == pts[-1]).
-    All corners are smoothed uniformly; no fixed endpoints.
-    """
-    pts       = list(pts[:-1])       # drop repeated closing point
+    """Chaikin's algorithm for a closed polyline (pts[0] == pts[-1])."""
+    pts       = list(pts[:-1])
     pt_widths = list(pt_widths[:-1])
     for _ in range(iterations):
         n = len(pts)
@@ -119,189 +108,273 @@ def _chaikin_closed(pts: list, pt_widths: list, iterations: int) -> tuple[list, 
             p0, p1 = pts[i], pts[(i + 1) % n]
             w0, w1 = pt_widths[i], pt_widths[(i + 1) % n]
             new_pts += [
-                (0.75*p0[0] + 0.25*p1[0],  0.75*p0[1] + 0.25*p1[1]),  # Q
-                (0.25*p0[0] + 0.75*p1[0],  0.25*p0[1] + 0.75*p1[1]),  # R
+                (0.75*p0[0] + 0.25*p1[0],  0.75*p0[1] + 0.25*p1[1]),
+                (0.25*p0[0] + 0.75*p1[0],  0.25*p0[1] + 0.75*p1[1]),
             ]
             new_w += [0.75*w0 + 0.25*w1,  0.25*w0 + 0.75*w1]
         pts, pt_widths = new_pts, new_w
-    pts.append(pts[0])               # re-close
+    pts.append(pts[0])
     pt_widths.append(pt_widths[0])
     return pts, pt_widths
 
 
-# ── Boundary path tracing ─────────────────────────────────────────────────────
+# ── Geometry helpers ──────────────────────────────────────────────────────────
 
-def _build_paths(
-    h_dist: np.ndarray,
-    v_dist: np.ndarray,
-    threshold: float,
-    scale: float,
-    max_width: float,
-    R: int,
-    C: int,
-    smoothing: int = 2,
+def _geom_to_linestrings(geom) -> list:
+    """
+    Flatten a Shapely geometry (LineString, MultiLineString, GeometryCollection,
+    or any mix) into a list of coordinate arrays, each shape (n, 2).
+    """
+    from shapely.geometry import LineString, MultiLineString, GeometryCollection
+
+    results = []
+
+    def _collect(g):
+        if g is None or g.is_empty:
+            return
+        t = g.geom_type
+        if t == "LineString":
+            coords = np.array(g.coords)
+            if len(coords) >= 2:
+                results.append(coords)
+        elif t in ("MultiLineString", "GeometryCollection"):
+            for sub in g.geoms:
+                _collect(sub)
+        # Points and polygons are ignored
+
+    _collect(geom)
+    return results
+
+
+def _apply_chaikin(
+    coords: np.ndarray,
+    width: float,
+    smoothing: int,
 ) -> tuple[list, list]:
-    """
-    Build boundary edges, trace connected polylines through the corner graph,
-    apply Chaikin smoothing, and return (segments, widths) for LineCollection.
+    """Apply Chaikin smoothing to a coordinate array; return (segments, widths)."""
+    pts = [(float(x), float(y)) for x, y in coords]
+    pt_widths = [width] * len(pts)
 
-    Cell (r, c) occupies x∈[c, c+1], y∈[R-r-1, R-r] in figure coordinates.
-    Boundary edges sit on the shared edge between two adjacent cells:
-      • horizontal pair (r,c)↔(r,c+1)  →  vertical   edge at x = c+1
-      • vertical   pair (r,c)↔(r+1,c)  →  horizontal edge at y = R-r-1
-
-    Tracing connected polylines (rather than drawing each edge independently)
-    lets Chaikin smoothing round staircase corners into smooth diagonals.
-    """
-    hw = _line_widths(h_dist, threshold, scale, max_width)
-    vw = _line_widths(v_dist, threshold, scale, max_width)
-
-    # ── Collect boundary edges ────────────────────────────────────────────
-    edges: list[tuple] = []                  # (p1, p2, width)
-    adj: dict = defaultdict(list)            # corner → [(other, width, edge_idx)]
-
-    def add_edge(p1, p2, w):
-        idx = len(edges)
-        edges.append((p1, p2, w))
-        adj[p1].append((p2, w, idx))
-        adj[p2].append((p1, w, idx))
-
-    for r in range(R):
-        for c in range(C - 1):
-            w = hw[r, c]
-            if w > 0.0:
-                add_edge((c + 1, R - r - 1), (c + 1, R - r), w)
-
-    for r in range(R - 1):
-        for c in range(C):
-            w = vw[r, c]
-            if w > 0.0:
-                add_edge((c, R - r - 1), (c + 1, R - r - 1), w)
-
-    if not edges:
-        return [], []
-
-    # ── Trace paths through the corner adjacency graph ────────────────────
-    # Greedy DFS: at each step follow the unique unvisited edge; stop at dead
-    # ends and junctions (degree ≠ 1 after removing visited edges).
-    # Starting from degree-1 corners first ensures open-path endpoints are
-    # correctly identified before interior degree-2 chains are entered.
-    visited: set = set()
-    raw_paths: list = []   # each entry: (pts, seg_widths)
-
-    for corner in sorted(adj.keys(), key=lambda c: len(adj[c])):
-        for (nb, w, eidx) in adj[corner]:
-            if eidx in visited:
-                continue
-            pts        = [corner, nb]
-            seg_widths = [w]
-            visited.add(eidx)
-            cur = nb
-            while True:
-                unvisited = [(n2, w2, ei) for n2, w2, ei in adj[cur]
-                             if ei not in visited]
-                if len(unvisited) != 1:
-                    break          # junction or dead end — stop this path
-                n2, w2, ei = unvisited[0]
-                visited.add(ei)
-                pts.append(n2)
-                seg_widths.append(w2)
-                cur = n2
-            raw_paths.append((pts, seg_widths))
-
-    # ── Smooth and emit LineCollection segments ───────────────────────────
-    all_segs:   list = []
-    all_widths: list = []
-
-    for pts, seg_widths in raw_paths:
-        # Convert per-segment widths to per-point widths for smooth interpolation
-        n = len(seg_widths)
-        if n == 1:
-            pt_widths = [seg_widths[0], seg_widths[0]]
+    is_closed = (pts[0] == pts[-1]) and len(pts) > 2
+    if smoothing > 0:
+        if is_closed:
+            pts, pt_widths = _chaikin_closed(pts, pt_widths, smoothing)
         else:
-            pt_widths = [seg_widths[0]]
-            for i in range(1, n):
-                pt_widths.append(0.5 * (seg_widths[i - 1] + seg_widths[i]))
-            pt_widths.append(seg_widths[-1])
+            pts, pt_widths = _chaikin_open(pts, pt_widths, smoothing)
 
-        if smoothing > 0:
-            is_closed = (pts[0] == pts[-1])
-            smooth_fn = _chaikin_closed if is_closed else _chaikin_open
-            pts, pt_widths = smooth_fn(pts, pt_widths, smoothing)
+    segs   = [[pts[i], pts[i + 1]] for i in range(len(pts) - 1)]
+    widths = [0.5 * (pt_widths[i] + pt_widths[i + 1]) for i in range(len(pts) - 1)]
+    return segs, widths
 
-        for i in range(len(pts) - 1):
-            all_segs.append([pts[i], pts[i + 1]])
-            all_widths.append(0.5 * (pt_widths[i] + pt_widths[i + 1]))
 
-    return all_segs, all_widths
+# ── CRS / projection ──────────────────────────────────────────────────────────
+
+_ALBERS_CONUS = "EPSG:5070"   # NAD83 / Conus Albers
+
+
+def _project_geodataframe(gdf: "gpd.GeoDataFrame", target_crs: str) -> "gpd.GeoDataFrame":
+    if gdf.crs is None:
+        gdf = gdf.set_crs("EPSG:4326")
+    if str(gdf.crs) != target_crs:
+        gdf = gdf.to_crs(target_crs)
+    return gdf
 
 
 # ── Main render function ──────────────────────────────────────────────────────
 
-def render(
-    elevation: np.ndarray,
-    h_dist: np.ndarray,
-    v_dist: np.ndarray,
+def vrender(
+    catchments: "gpd.GeoDataFrame",
+    waterbodies: "gpd.GeoDataFrame",
+    adj_edges: list,                   # list[AdjEdge]
     output_path: str,
-    width_px: int = 800,
-    height_px: int = 800,
+    flowlines: "gpd.GeoDataFrame | None" = None,
+    width_px: int = 1600,
+    height_px: int = 1200,
     threshold: float | None = None,
     scale: float | None = None,
     max_width: float = 3.0,
-    colormap: str = 'terrain',
+    crs: str = _ALBERS_CONUS,
     smoothing: int = 2,
+    bg_color: str = "#e8e0d8",
+    water_color: str = "#aac8e0",
+    line_color: str = "black",
 ) -> None:
     """
-    Render the watershed map to a PNG.
+    Render watershed boundary lines over catchment polygons to a PNG.
 
     Parameters
     ----------
-    elevation   : (R, C) elevation grid
-    h_dist      : (R, C-1) river distances for horizontal neighbour pairs
-    v_dist      : (R-1, C) river distances for vertical neighbour pairs
-    output_path : destination PNG file path
+    catchments   : GeoDataFrame with featureid and geometry
+    waterbodies  : GeoDataFrame with geometry (drawn as flat water fills)
+    adj_edges    : list of AdjEdge from adjacency.build_adjacency()
+    output_path  : destination PNG path
     width_px / height_px : output image size in pixels
-    threshold   : river distance below which lines are invisible (auto if None)
-    scale       : controls how quickly lines reach max_width (auto if None)
-    max_width   : maximum line width in points
-    colormap    : matplotlib colormap name for the elevation background
-    smoothing   : Chaikin iterations for boundary smoothing (0 = off, default 2)
+    threshold    : river distance below which lines are invisible (auto if None)
+    scale        : controls line width growth (auto if None)
+    max_width    : maximum line width in points
+    crs          : target projection for rendering (default: Albers CONUS)
+    smoothing    : Chaikin iterations (0 = off)
+    bg_color     : background fill for land areas
+    water_color  : fill for waterbody polygons
+    line_color   : boundary line colour
     """
-    R, C = elevation.shape
+    import geopandas as gpd
+    from shapely.ops import unary_union, transform as shapely_transform
+    import pyproj
 
-    auto_thr, auto_scl = _auto_params(h_dist, v_dist)
-    if threshold is None:
-        threshold = auto_thr
-    if scale is None:
-        scale = auto_scl
+    if not adj_edges:
+        print("No adjacency edges; nothing to render.", flush=True)
+        return
 
+    # ── Project to rendering CRS ──────────────────────────────────────────
+    src_crs = catchments.crs or "EPSG:4326"
+    catchments  = _project_geodataframe(catchments.copy(), crs)
+    if waterbodies is not None and len(waterbodies) > 0:
+        waterbodies = _project_geodataframe(waterbodies.copy(), crs)
+    else:
+        waterbodies = None
+
+    # Project edge geometries (they are in the original catchment CRS)
+    _proj = pyproj.Transformer.from_crs(src_crs, crs, always_xy=True)
+    def _project_geom(g):
+        return shapely_transform(_proj.transform, g)
+
+    proj_edges = []
+    for e in adj_edges:
+        try:
+            proj_edges.append((e, _project_geom(e.geom)))
+        except Exception:
+            proj_edges.append((e, e.geom))
+
+    # ── Compute line widths ───────────────────────────────────────────────
+    dists = np.array([e.river_dist for e in adj_edges], dtype=np.float64)
+
+    if threshold is None or scale is None:
+        auto_thr, auto_scl = _auto_params(dists)
+        if threshold is None:
+            threshold = auto_thr
+        if scale is None:
+            scale = auto_scl
+
+    widths = _line_widths(dists, threshold, scale, max_width)
+
+    # ── Figure setup ──────────────────────────────────────────────────────
     dpi   = 100
     fig_w = width_px  / dpi
     fig_h = height_px / dpi
 
     fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=dpi)
     ax.set_position([0, 0, 1, 1])
+    ax.set_facecolor(bg_color)
+    fig.patch.set_facecolor(bg_color)
 
-    ax.imshow(
-        elevation,
-        cmap=colormap,
-        origin='upper',
-        extent=[0.0, C, 0.0, R],
-        aspect='auto',
-        zorder=0,
-    )
+    # ── Background: catchment union (land area) ───────────────────────────
+    try:
+        land = unary_union(catchments["geometry"].values)
+        if not land.is_empty:
+            import matplotlib.patches as mpatches
+            from matplotlib.patches import PathPatch
+            from matplotlib.path import Path
+            _draw_shapely(ax, land, facecolor=bg_color, edgecolor="none", zorder=0)
+    except Exception:
+        pass
 
-    segments, widths = _build_paths(
-        h_dist, v_dist, threshold, scale, max_width, R, C, smoothing
-    )
+    # ── Boundary lines (drawn first so water covers them) ─────────────────
+    all_segs:   list = []
+    all_widths: list = []
 
-    if segments:
-        lc = LineCollection(segments, linewidths=widths, colors='black', zorder=1)
+    for (edge, proj_geom), w in zip(proj_edges, widths):
+        if w <= 0.0:
+            continue
+
+        linestrings = _geom_to_linestrings(proj_geom)
+        for coords in linestrings:
+            if smoothing > 0:
+                segs, seg_ws = _apply_chaikin(coords, w, smoothing)
+            else:
+                segs   = [[tuple(coords[i]), tuple(coords[i + 1])]
+                          for i in range(len(coords) - 1)]
+                seg_ws = [w] * len(segs)
+            all_segs.extend(segs)
+            all_widths.extend(seg_ws)
+
+    if all_segs:
+        lc = LineCollection(
+            all_segs, linewidths=all_widths, colors=line_color, zorder=1
+        )
         ax.add_collection(lc)
 
-    ax.set_xlim(0, C)
-    ax.set_ylim(0, R)
-    ax.axis('off')
+    # ── Flowlines (river channels, drawn over boundary lines) ─────────────
+    if flowlines is not None and len(flowlines) > 0:
+        fl_proj = _project_geodataframe(flowlines.copy(), crs)
+        fl_segs = []
+        for geom in fl_proj["geometry"]:
+            ls = _geom_to_linestrings(geom)
+            for coords in ls:
+                fl_segs.extend(
+                    [[tuple(coords[i]), tuple(coords[i + 1])]
+                     for i in range(len(coords) - 1)]
+                )
+        if fl_segs:
+            fl_lc = LineCollection(
+                fl_segs, linewidths=0.4, colors=water_color, zorder=2
+            )
+            ax.add_collection(fl_lc)
 
-    fig.savefig(output_path, dpi=dpi)
+    # ── Waterbody fills (drawn last to mask lines inside water) ───────────
+    if waterbodies is not None and len(waterbodies) > 0:
+        for geom in waterbodies["geometry"]:
+            if geom is not None and not geom.is_empty:
+                _draw_shapely(ax, geom, facecolor=water_color, edgecolor="none", zorder=3)
+
+    # ── Set axis limits from catchment bounds ─────────────────────────────
+    bounds = catchments.total_bounds   # (minx, miny, maxx, maxy)
+    ax.set_xlim(bounds[0], bounds[2])
+    ax.set_ylim(bounds[1], bounds[3])
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+    fig.savefig(output_path, dpi=dpi, bbox_inches=None)
     plt.close(fig)
+    print(f"Saved {output_path}", flush=True)
+
+
+# ── Shapely → matplotlib patch ────────────────────────────────────────────────
+
+def _draw_shapely(ax, geom, **kwargs) -> None:
+    """Draw a Shapely Polygon or MultiPolygon as a matplotlib patch."""
+    from shapely.geometry import Polygon, MultiPolygon
+    import matplotlib.patches as mpatches
+    from matplotlib.path import Path
+
+    def _polygon_to_path(poly: "Polygon") -> Path:
+        verts = []
+        codes = []
+        # Exterior ring
+        ext = list(poly.exterior.coords)
+        verts += ext
+        codes += [Path.MOVETO] + [Path.LINETO] * (len(ext) - 2) + [Path.CLOSEPOLY]
+        # Interior rings (holes)
+        for interior in poly.interiors:
+            ring = list(interior.coords)
+            verts += ring
+            codes += [Path.MOVETO] + [Path.LINETO] * (len(ring) - 2) + [Path.CLOSEPOLY]
+        return Path(verts, codes)
+
+    geom_type = geom.geom_type
+    polys = []
+    if geom_type == "Polygon":
+        polys = [geom]
+    elif geom_type == "MultiPolygon":
+        polys = list(geom.geoms)
+    elif geom_type == "GeometryCollection":
+        from shapely.geometry import Polygon as P
+        polys = [g for g in geom.geoms if isinstance(g, (P, type(geom)))]
+
+    for poly in polys:
+        try:
+            path = _polygon_to_path(poly)
+            patch = mpatches.PathPatch(path, **kwargs)
+            ax.add_patch(patch)
+        except Exception:
+            pass

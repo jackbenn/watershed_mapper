@@ -1,141 +1,170 @@
-"""CLI entry point for watershed-mapper."""
+"""CLI entry point for watershed-mapper (NHDPlus vector pipeline)."""
+
+from __future__ import annotations
 
 import argparse
 import sys
 
-from . import formats
-from . import generate as gen_module
-from . import hydrology
-from . import render as render_module
 
+def cmd_fetch(args: argparse.Namespace) -> None:
+    from .fetch import fetch_region
 
-def cmd_generate(args: argparse.Namespace) -> None:
-    from .generate import actual_size
-    requested = args.size
-    actual    = actual_size(requested)
-    if actual != requested:
-        print(
-            f'Note: --size {requested} rounded up to {actual} (nearest 2^k+1)',
-            file=sys.stderr,
-        )
+    bbox = None
+    if args.bbox:
+        try:
+            parts = [float(x) for x in args.bbox]
+            if len(parts) != 4:
+                raise ValueError
+            bbox = tuple(parts)
+        except ValueError:
+            print(
+                "Error: --bbox requires exactly 4 floats: lon_min lat_min lon_max lat_max",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
 
-    elevation = gen_module.generate(
-        size=requested,
-        seed=args.seed,
-        roughness=args.roughness,
+    fetch_region(
+        output_dir=args.output,
+        huc=args.huc,
+        bbox=bbox,
     )
-    formats.write_terrain(elevation, args.output)
 
 
 def cmd_render(args: argparse.Namespace) -> None:
-    elevation = formats.read_terrain(args.input)
-    result    = hydrology.compute_all(elevation)
+    from .fetch import load_cached
+    from .network import build_network, print_stats
+    from .adjacency import build_adjacency
+    from .render import vrender
 
-    render_module.render(
-        elevation   = elevation,
-        h_dist      = result['h_dist'],
-        v_dist      = result['v_dist'],
-        output_path = args.output,
-        width_px    = args.width,
-        height_px   = args.height,
-        threshold   = args.line_threshold,
-        scale       = args.line_scale,
-        max_width   = args.line_max_width,
-        colormap    = args.colormap,
-        smoothing   = args.smoothing,
+    print("Loading cached data …", file=sys.stderr)
+    flowlines, catchments, waterbodies = load_cached(args.data_dir)
+
+    print("Building reach network …", file=sys.stderr)
+    net = build_network(flowlines)
+    print_stats(net)
+
+    print("Building adjacency …", file=sys.stderr)
+    edges = build_adjacency(
+        catchments=catchments,
+        waterbodies=waterbodies,
+        comid_to_idx=net["comid_to_idx"],
+        net=net,
+        lake_threshold_km2=args.lake_threshold,
     )
-    print(f'Saved {args.output}', file=sys.stderr)
+
+    if not edges:
+        print("No adjacency edges found. Check that catchments overlap the flowline network.", file=sys.stderr)
+        raise SystemExit(1)
+
+    print(f"Rendering {len(edges)} edges → {args.output!r} …", file=sys.stderr)
+    vrender(
+        catchments=catchments,
+        waterbodies=waterbodies,
+        adj_edges=edges,
+        output_path=args.output,
+        flowlines=flowlines,
+        width_px=args.width,
+        height_px=args.height,
+        threshold=args.line_threshold,
+        scale=args.line_scale,
+        max_width=args.line_max_width,
+        smoothing=args.smoothing,
+    )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        prog='watershed-mapper',
-        description='Compute watershed boundaries from an elevation grid.',
+        prog="watershed-mapper",
+        description="Render watershed boundary maps from NHDPlus vector data.",
     )
-    sub = parser.add_subparsers(dest='command', required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
 
-    # ── generate ─────────────────────────────────────────────────────────
-    gen = sub.add_parser('generate', help='Generate synthetic fractal terrain')
-    gen.add_argument(
-        '--size', type=int, default=65,
-        help=(
-            'Grid side length N (produces an N×N grid). '
-            'Silently rounded up to the nearest value of the form 2^k+1 '
-            '(e.g. 33, 65, 129, 257). Default: 65.'
-        ),
+    # ── fetch ─────────────────────────────────────────────────────────────
+    fetch_p = sub.add_parser(
+        "fetch",
+        help="Download and cache NHDPlus data for a region",
     )
-    gen.add_argument(
-        '--seed', type=int, default=None,
-        help='Integer RNG seed for reproducibility (default: random)',
+    region = fetch_p.add_mutually_exclusive_group(required=True)
+    region.add_argument(
+        "--huc",
+        metavar="HUC",
+        help="HUC code (e.g. 0401 for upper Great Lakes, 05 for Ohio River basin)",
     )
-    gen.add_argument(
-        '--roughness', type=float, default=0.5,
-        metavar='R',
-        help='Fractal roughness; 0.0 = smooth Brownian, 1.0 = scale-invariant, >1.0 = very jagged (default: 0.5)',
+    region.add_argument(
+        "--bbox",
+        nargs=4,
+        metavar=("LON_MIN", "LAT_MIN", "LON_MAX", "LAT_MAX"),
+        help="Bounding box in WGS-84 degrees",
     )
-    gen.add_argument(
-        '--output', type=str, default=None,
-        metavar='FILE',
-        help='Write terrain to FILE instead of stdout',
+    fetch_p.add_argument(
+        "--output",
+        default="data/",
+        metavar="DIR",
+        help="Directory to write cached GeoPackage files (default: data/)",
     )
 
     # ── render ────────────────────────────────────────────────────────────
-    rend = sub.add_parser('render', help='Render a terrain file to a PNG map')
-    rend.add_argument('input', help='Input terrain .txt file')
-    rend.add_argument(
-        '--output', default='map.png', metavar='FILE',
-        help='Output PNG path (default: map.png)',
+    rend_p = sub.add_parser(
+        "render",
+        help="Render a vector watershed map from cached NHDPlus data",
     )
-    rend.add_argument(
-        '--width',  type=int, default=800,
-        help='Image width in pixels (default: 800)',
+    rend_p.add_argument(
+        "data_dir",
+        help="Directory containing cached .gpkg files (from `fetch`)",
     )
-    rend.add_argument(
-        '--height', type=int, default=800,
-        help='Image height in pixels (default: 800)',
+    rend_p.add_argument(
+        "--output", default="map.png", metavar="FILE",
+        help="Output PNG path (default: map.png)",
     )
-    rend.add_argument(
-        '--line-threshold', type=float, default=None, dest='line_threshold',
-        metavar='T',
+    rend_p.add_argument(
+        "--width",  type=int, default=1600,
+        help="Image width in pixels (default: 1600)",
+    )
+    rend_p.add_argument(
+        "--height", type=int, default=1200,
+        help="Image height in pixels (default: 1200)",
+    )
+    rend_p.add_argument(
+        "--line-threshold", type=float, default=None, dest="line_threshold",
+        metavar="T",
         help=(
-            'River distance below which lines are invisible. '
-            'Default: 25th percentile of finite river distances.'
+            "River distance (km) below which lines are invisible. "
+            "Default: 25th percentile of finite river distances."
         ),
     )
-    rend.add_argument(
-        '--line-scale', type=float, default=None, dest='line_scale',
-        metavar='S',
+    rend_p.add_argument(
+        "--line-scale", type=float, default=None, dest="line_scale",
+        metavar="S",
         help=(
-            'Controls how quickly lines grow toward max width. '
-            'Default: chosen so the median distance maps to 50%% of max width.'
+            "Controls how quickly lines grow toward max width. "
+            "Default: chosen so the median distance maps to 50%% of max width."
         ),
     )
-    rend.add_argument(
-        '--line-max-width', type=float, default=3.0, dest='line_max_width',
-        metavar='W',
-        help='Maximum rendered line width in points (default: 3.0)',
+    rend_p.add_argument(
+        "--line-max-width", type=float, default=3.0, dest="line_max_width",
+        metavar="W",
+        help="Maximum rendered line width in points (default: 3.0)",
     )
-    rend.add_argument(
-        '--colormap', default='terrain',
-        help='Matplotlib colormap name for the elevation background (default: terrain)',
+    rend_p.add_argument(
+        "--smoothing", type=int, default=2, metavar="N",
+        help="Chaikin smoothing iterations (0 = off, default: 2)",
     )
-    rend.add_argument(
-        '--smoothing', type=int, default=2, dest='smoothing',
-        metavar='N',
+    rend_p.add_argument(
+        "--lake-threshold", type=float, default=10.0, dest="lake_threshold",
+        metavar="KM2",
         help=(
-            'Chaikin smoothing iterations applied to boundary lines '
-            '(0 = off, default: 2). Higher values produce smoother curves '
-            'but move lines slightly away from exact cell edges.'
+            "Waterbody area (km²) above which cross-boundary pairs are "
+            "treated as opaque divides (default: 10.0)"
         ),
     )
 
     args = parser.parse_args()
 
-    if args.command == 'generate':
-        cmd_generate(args)
-    elif args.command == 'render':
+    if args.command == "fetch":
+        cmd_fetch(args)
+    elif args.command == "render":
         cmd_render(args)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
