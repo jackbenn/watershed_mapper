@@ -65,8 +65,8 @@ def cmd_render(args: argparse.Namespace) -> None:
         flowlines=flowlines,
         width_px=args.width,
         height_px=args.height,
+        threshold_pct=args.threshold_pct,
         threshold=args.line_threshold,
-        scale=args.line_scale,
         max_width=args.line_max_width,
         smoothing=args.smoothing,
     )
@@ -133,11 +133,12 @@ def main() -> None:
         ),
     )
     rend_p.add_argument(
-        "--line-scale", type=float, default=None, dest="line_scale",
-        metavar="S",
+        "--threshold-pct", type=float, default=50.0, dest="threshold_pct",
+        metavar="PCT",
         help=(
-            "Controls how quickly lines grow toward max width. "
-            "Default: chosen so the median distance maps to 50%% of max width."
+            "Percentile of river distances below which lines are invisible (default: 50). "
+            "Higher = sparser, heavier-looking map (e.g. 75 shows only major divides). "
+            "Lower = more lines, finer detail (e.g. 25 shows most boundaries)."
         ),
     )
     rend_p.add_argument(

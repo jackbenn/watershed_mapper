@@ -21,50 +21,68 @@ from matplotlib.collections import LineCollection
 def _line_widths(
     distances: np.ndarray,
     threshold: float,
-    scale: float,
+    log_half: float,
     max_width: float,
 ) -> np.ndarray:
     """
-    Map an array of river distances to line widths.
+    Map an array of river distances to line widths using a log-space exponential.
 
-        width(d) = 0                                            if d < threshold
-                 = max_width × (1 − exp(−(d−threshold)/scale))  otherwise
+        width(d) = 0                                         if d < threshold
+                 = max_width × (1 − exp(−x))                otherwise
 
-    np.inf distances (cross-watershed pairs) naturally evaluate to max_width.
+    where  x = ln(d / threshold) / log_half × ln2
+
+    Working in log-distance space means equal visual steps correspond to equal
+    *ratios* of distance (not equal km increments), which spreads the gradient
+    evenly across a right-skewed distribution.
+
+    log_half = ln(p75 / threshold): the log-ratio at which width = 50% of max.
+
+    np.inf distances evaluate to max_width (exp(−∞) = 0).
     """
     widths = np.zeros_like(distances, dtype=np.float64)
-    mask = distances >= threshold
-    x = (distances[mask] - threshold) / scale
+    mask = (distances >= threshold) & (distances > 0)
+    x = np.log(distances[mask] / threshold) / log_half * np.log(2.0)
     widths[mask] = max_width * (1.0 - np.exp(-x))
     return widths
 
 
-def _auto_params(distances: np.ndarray) -> tuple[float, float]:
+def _auto_params(
+    distances: np.ndarray,
+    threshold_pct: float = 50.0,
+) -> tuple[float, float]:
     """
-    Choose threshold and scale automatically from the distribution of finite
-    river distances.
+    Choose threshold and log_half automatically.
 
-    threshold = 50th percentile — half of borders are invisible (below threshold),
-                concentrating visible lines on the more significant divides.
-    scale     = chosen so that the 75th percentile maps to 50% of max_width,
-                spreading the visible gradient across the upper half of the
-                distance distribution.
+    threshold = threshold_pct percentile of finite distances.
+                Borders below this are invisible. Default p50: the less-connected
+                half of adjacent catchment pairs disappears, leaving only the
+                more-significant divides visible.
+
+    log_half  = ln(p_mid / threshold), where p_mid is the midpoint percentile
+                between threshold_pct and 100. This sets the half-max point at
+                the geometric midpoint of the visible range, spreading the
+                gradient evenly in log-distance space.
     """
     finite = distances[np.isfinite(distances)]
     if len(finite) == 0:
         return 0.0, 1.0
 
-    threshold = float(np.percentile(finite, 50))
-    p75       = float(np.percentile(finite, 75))
+    threshold = float(np.percentile(finite, threshold_pct))
+    if threshold <= 0:
+        threshold = float(np.percentile(finite[finite > 0], threshold_pct)) if (finite > 0).any() else 1.0
 
-    if p75 <= threshold:
-        scale = 1.0
+    mid_pct = threshold_pct + (100.0 - threshold_pct) / 2.0   # midpoint of visible range
+    p_mid   = float(np.percentile(finite, mid_pct))
+
+    if p_mid <= threshold:
+        log_half = 1.0
     else:
-        scale = (p75 - threshold) / np.log(2.0)
-        if scale <= 0.0:
-            scale = 1.0
+        log_half = np.log(p_mid / threshold)
+        if log_half <= 0:
+            log_half = 1.0
 
-    return threshold, scale
+    return threshold, log_half
 
 
 # ── Chaikin corner-cutting (copied from raster render.py) ────────────────────
@@ -190,8 +208,9 @@ def vrender(
     flowlines: "gpd.GeoDataFrame | None" = None,
     width_px: int = 1600,
     height_px: int = 1200,
+    threshold_pct: float = 50.0,
     threshold: float | None = None,
-    scale: float | None = None,
+    log_half: float | None = None,
     max_width: float = 3.0,
     crs: str = _ALBERS_CONUS,
     smoothing: int = 2,
@@ -204,19 +223,22 @@ def vrender(
 
     Parameters
     ----------
-    catchments   : GeoDataFrame with featureid and geometry
-    waterbodies  : GeoDataFrame with geometry (drawn as flat water fills)
-    adj_edges    : list of AdjEdge from adjacency.build_adjacency()
-    output_path  : destination PNG path
+    catchments     : GeoDataFrame with featureid and geometry
+    waterbodies    : GeoDataFrame with geometry (drawn as flat water fills)
+    adj_edges      : list of AdjEdge from adjacency.build_adjacency()
+    output_path    : destination PNG path
     width_px / height_px : output image size in pixels
-    threshold    : river distance below which lines are invisible (auto if None)
-    scale        : controls line width growth (auto if None)
-    max_width    : maximum line width in points
-    crs          : target projection for rendering (default: Albers CONUS)
-    smoothing    : Chaikin iterations (0 = off)
-    bg_color     : background fill for land areas
-    water_color  : fill for waterbody polygons
-    line_color   : boundary line colour
+    threshold_pct  : percentile of border distances below which lines are
+                     invisible (default 50 — only the more-divided half shows).
+                     Higher = sparser, heavier-looking map.
+    threshold      : override threshold_pct with an absolute distance (km)
+    log_half       : override auto log_half (ln(p_mid/threshold))
+    max_width      : maximum line width in points
+    crs            : target projection for rendering (default: Albers CONUS)
+    smoothing      : Chaikin iterations (0 = off)
+    bg_color       : background fill for land areas
+    water_color    : fill for waterbody polygons
+    line_color     : boundary line colour
     """
     import geopandas as gpd
     from shapely.ops import unary_union, transform as shapely_transform
@@ -249,14 +271,14 @@ def vrender(
     # ── Compute line widths ───────────────────────────────────────────────
     dists = np.array([e.river_dist for e in adj_edges], dtype=np.float64)
 
-    if threshold is None or scale is None:
-        auto_thr, auto_scl = _auto_params(dists)
+    if threshold is None or log_half is None:
+        auto_thr, auto_lh = _auto_params(dists, threshold_pct)
         if threshold is None:
             threshold = auto_thr
-        if scale is None:
-            scale = auto_scl
+        if log_half is None:
+            log_half = auto_lh
 
-    widths = _line_widths(dists, threshold, scale, max_width)
+    widths = _line_widths(dists, threshold, log_half, max_width)
 
     # ── Figure setup ──────────────────────────────────────────────────────
     dpi   = 100
