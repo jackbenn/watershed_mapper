@@ -21,28 +21,30 @@ from matplotlib.collections import LineCollection
 def _line_widths(
     distances: np.ndarray,
     threshold: float,
-    log_half: float,
+    half_param: float,
     max_width: float,
+    log_scale: bool = True,
 ) -> np.ndarray:
     """
-    Map an array of river distances to line widths using a log-space exponential.
+    Map an array of river distances to line widths using an exponential curve.
 
-        width(d) = 0                                         if d < threshold
-                 = max_width × (1 − exp(−x))                otherwise
+        width(d) = 0                          if d < threshold
+                 = max_width × (1 − exp(−x))  otherwise
 
-    where  x = ln(d / threshold) / log_half × ln2
+    Log mode (log_scale=True):
+        x = ln(d / threshold) / half_param × ln2
+    Linear mode (log_scale=False):
+        x = (d − threshold) / half_param × ln2
 
-    Working in log-distance space means equal visual steps correspond to equal
-    *ratios* of distance (not equal km increments), which spreads the gradient
-    evenly across a right-skewed distribution.
-
-    log_half = ln(p75 / threshold): the log-ratio at which width = 50% of max.
-
-    np.inf distances evaluate to max_width (exp(−∞) = 0).
+    In both modes half_param is the distance (or log-ratio) at which width
+    reaches 50% of max_width. np.inf distances always evaluate to max_width.
     """
     widths = np.zeros_like(distances, dtype=np.float64)
     mask = (distances >= threshold) & (distances > 0)
-    x = np.log(distances[mask] / threshold) / log_half * np.log(2.0)
+    if log_scale:
+        x = np.log(distances[mask] / threshold) / half_param * np.log(2.0)
+    else:
+        x = (distances[mask] - threshold) / half_param * np.log(2.0)
     widths[mask] = max_width * (1.0 - np.exp(-x))
     return widths
 
@@ -50,19 +52,15 @@ def _line_widths(
 def _auto_params(
     distances: np.ndarray,
     threshold_pct: float = 50.0,
+    log_scale: bool = True,
 ) -> tuple[float, float]:
     """
-    Choose threshold and log_half automatically.
+    Choose threshold and half_param automatically.
 
-    threshold = threshold_pct percentile of finite distances.
-                Borders below this are invisible. Default p50: the less-connected
-                half of adjacent catchment pairs disappears, leaving only the
-                more-significant divides visible.
-
-    log_half  = ln(p_mid / threshold), where p_mid is the midpoint percentile
-                between threshold_pct and 100. This sets the half-max point at
-                the geometric midpoint of the visible range, spreading the
-                gradient evenly in log-distance space.
+    threshold  = threshold_pct percentile of finite distances.
+    half_param = log or linear distance at which width reaches 50% of max,
+                 set to the geometric (log) or arithmetic midpoint of the
+                 visible distance range.
     """
     finite = distances[np.isfinite(distances)]
     if len(finite) == 0:
@@ -72,17 +70,22 @@ def _auto_params(
     if threshold <= 0:
         threshold = float(np.percentile(finite[finite > 0], threshold_pct)) if (finite > 0).any() else 1.0
 
-    mid_pct = threshold_pct + (100.0 - threshold_pct) / 2.0   # midpoint of visible range
+    mid_pct = threshold_pct + (100.0 - threshold_pct) / 2.0
     p_mid   = float(np.percentile(finite, mid_pct))
 
-    if p_mid <= threshold:
-        log_half = 1.0
+    if log_scale:
+        if p_mid <= threshold:
+            half_param = 1.0
+        else:
+            half_param = np.log(p_mid / threshold)
+            if half_param <= 0:
+                half_param = 1.0
     else:
-        log_half = np.log(p_mid / threshold)
-        if log_half <= 0:
-            log_half = 1.0
+        half_param = p_mid - threshold
+        if half_param <= 0:
+            half_param = 1.0
 
-    return threshold, log_half
+    return threshold, half_param
 
 
 # ── Chaikin corner-cutting (copied from raster render.py) ────────────────────
@@ -212,6 +215,8 @@ def vrender(
     threshold: float | None = None,
     log_half: float | None = None,
     max_width: float = 3.0,
+    log_scale: bool = True,
+    flowline_width: float = 0.4,
     crs: str = _ALBERS_CONUS,
     smoothing: int = 2,
     bg_color: str = "#e8e0d8",
@@ -234,6 +239,8 @@ def vrender(
     threshold      : override threshold_pct with an absolute distance (km)
     log_half       : override auto log_half (ln(p_mid/threshold))
     max_width      : maximum line width in points
+    log_scale      : use log-space distance mapping (default True); False = linear
+    flowline_width : flowline stroke width in points (0 = hidden)
     crs            : target projection for rendering (default: Albers CONUS)
     smoothing      : Chaikin iterations (0 = off)
     bg_color       : background fill for land areas
@@ -272,13 +279,13 @@ def vrender(
     dists = np.array([e.river_dist for e in adj_edges], dtype=np.float64)
 
     if threshold is None or log_half is None:
-        auto_thr, auto_lh = _auto_params(dists, threshold_pct)
+        auto_thr, auto_hp = _auto_params(dists, threshold_pct, log_scale)
         if threshold is None:
             threshold = auto_thr
         if log_half is None:
-            log_half = auto_lh
+            log_half = auto_hp
 
-    widths = _line_widths(dists, threshold, log_half, max_width)
+    widths = _line_widths(dists, threshold, log_half, max_width, log_scale)
 
     # ── Figure setup ──────────────────────────────────────────────────────
     dpi   = 100
@@ -327,7 +334,7 @@ def vrender(
         ax.add_collection(lc)
 
     # ── Flowlines (river channels, drawn over boundary lines) ─────────────
-    if flowlines is not None and len(flowlines) > 0:
+    if flowlines is not None and len(flowlines) > 0 and flowline_width > 0:
         fl_proj = _project_geodataframe(flowlines.copy(), crs)
         fl_segs = []
         for geom in fl_proj["geometry"]:
@@ -339,7 +346,7 @@ def vrender(
                 )
         if fl_segs:
             fl_lc = LineCollection(
-                fl_segs, linewidths=0.4, colors=water_color, zorder=2
+                fl_segs, linewidths=flowline_width, colors=water_color, zorder=2
             )
             ax.add_collection(fl_lc)
 

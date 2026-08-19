@@ -68,6 +68,8 @@ def cmd_render(args: argparse.Namespace) -> None:
         threshold_pct=args.threshold_pct,
         threshold=args.line_threshold,
         max_width=args.line_max_width,
+        log_scale=not args.linear,
+        flowline_width=args.flowline_width,
         smoothing=args.smoothing,
     )
 
@@ -149,6 +151,22 @@ def main() -> None:
     rend_p.add_argument(
         "--smoothing", type=int, default=2, metavar="N",
         help="Chaikin smoothing iterations (0 = off, default: 2)",
+    )
+    rend_p.add_argument(
+        "--linear", action="store_true", default=False,
+        help=(
+            "Use linear distance mapping instead of log-space (default). "
+            "Log-space spreads the gradient evenly across a right-skewed "
+            "distance distribution; linear is simpler but may saturate quickly."
+        ),
+    )
+    rend_p.add_argument(
+        "--flowline-width", type=float, default=0.4, dest="flowline_width",
+        metavar="W",
+        help=(
+            "Stroke width for river flowlines in points (default: 0.4). "
+            "Set to 0 to hide flowlines entirely."
+        ),
     )
     rend_p.add_argument(
         "--lake-threshold", type=float, default=10.0, dest="lake_threshold",
