@@ -201,6 +201,67 @@ def _project_geodataframe(gdf: "gpd.GeoDataFrame", target_crs: str) -> "gpd.GeoD
     return gdf
 
 
+# ── Cropping to a view ────────────────────────────────────────────────────────
+
+def view_extent(
+    bbox: tuple[float, float, float, float],
+    crs: str = _ALBERS_CONUS,
+) -> tuple[float, float, float, float]:
+    """
+    Projected rectangle (minx, miny, maxx, maxy) in crs that covers a WGS-84
+    (lon_min, lat_min, lon_max, lat_max) box.  The box's edges are curved in
+    most projections, so the rectangle is slightly larger than the box.
+    """
+    import pyproj
+
+    tr = pyproj.Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+    return tuple(float(v) for v in tr.transform_bounds(*bbox, densify_pts=64))
+
+
+def crop_to_extent(
+    extent: tuple[float, float, float, float],
+    crs: str,
+    catchments: "gpd.GeoDataFrame",
+    flowlines: "gpd.GeoDataFrame | None",
+    waterbodies: "gpd.GeoDataFrame | None",
+    adj_edges: list,
+) -> tuple:
+    """
+    Keep only features that intersect a projected extent.
+
+    The extent is mapped back to the data's CRS as a densified polygon, so
+    the test is done without projecting every feature.  Edge geometries are
+    assumed to share the catchments' CRS.
+
+    Returns (catchments, flowlines, waterbodies, adj_edges).
+    """
+    import shapely
+    import pyproj
+    from shapely.geometry import box
+
+    src_crs = catchments.crs or "EPSG:4326"
+    tr = pyproj.Transformer.from_crs(crs, src_crs, always_xy=True)
+    rect = shapely.segmentize(box(*extent), (extent[2] - extent[0]) / 64)
+    region = shapely.transform(
+        rect, lambda xy: np.column_stack(tr.transform(xy[:, 0], xy[:, 1]))
+    )
+
+    def _crop(gdf):
+        if gdf is None or len(gdf) == 0:
+            return gdf
+        idx = gdf.sindex.query(region, predicate="intersects")
+        return gdf.iloc[np.sort(idx)]
+
+    edge_geoms = np.array([e.geom for e in adj_edges], dtype=object)
+    keep = np.flatnonzero(shapely.intersects(edge_geoms, region))
+    return (
+        _crop(catchments),
+        _crop(flowlines),
+        _crop(waterbodies),
+        [adj_edges[i] for i in keep],
+    )
+
+
 # ── Main render function ──────────────────────────────────────────────────────
 
 def vrender(
@@ -219,6 +280,7 @@ def vrender(
     flowline_width: float = 0.4,
     crs: str = _ALBERS_CONUS,
     smoothing: int = 2,
+    extent: tuple[float, float, float, float] | None = None,
     bg_color: str = "#e8e0d8",
     water_color: str = "#aac8e0",
     line_color: str = "black",
@@ -244,6 +306,8 @@ def vrender(
     flowline_width : flowline stroke width in points (0 = hidden)
     crs            : target projection for rendering (default: Albers CONUS)
     smoothing      : Chaikin iterations (0 = off)
+    extent         : (minx, miny, maxx, maxy) view in crs; default is the
+                     catchments' bounds
     bg_color       : background fill for land areas
     water_color    : fill for waterbody polygons
     line_color     : boundary line colour
@@ -369,8 +433,8 @@ def vrender(
                 _draw_shapely(ax, geom, facecolor=water_color, edgecolor="none", zorder=3)
     lap("waterbodies")
 
-    # ── Set axis limits from catchment bounds ─────────────────────────────
-    bounds = catchments.total_bounds   # (minx, miny, maxx, maxy)
+    # ── Set axis limits from the view extent or catchment bounds ─────────
+    bounds = extent if extent is not None else catchments.total_bounds
     ax.set_xlim(bounds[0], bounds[2])
     ax.set_ylim(bounds[1], bounds[3])
     ax.set_aspect("equal")

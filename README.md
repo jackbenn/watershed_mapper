@@ -75,6 +75,7 @@ watershed-mapper render DATA_DIR [OPTIONS]
 | `--flowline-width W` | `0.4` | Stroke width for river flowlines in points; set to `0` to hide them |
 | `--smoothing N` | `2` | Chaikin corner-cutting iterations applied to boundary lines (0 = off) |
 | `--lake-threshold KM2` | `10.0` | Waterbody area (km²) above which cross-boundary pairs are suppressed; those boundaries appear as opaque divides |
+| `--bbox W S E N` | — | Render only this WGS-84 box (same form as `fetch --bbox`). Line-width defaults are recomputed from the edges in view, so a crop shows finer structure rather than magnifying the full map |
 | `--no-cache` | off | Rebuild the adjacency graph even when a valid cache exists |
 | `--verbose`, `-v` | off | Print per-phase timing and the data bounds to stderr. The bounds line is in the form `--bbox` takes, so it can be copied and tweaked |
 
@@ -85,6 +86,10 @@ reuse it. The cache is rebuilt automatically when the data files or
 
 ```bash
 watershed-mapper render data/ --output map.png
+
+# Zoom in on a sub-region (print the data bounds with -v, then tweak them)
+watershed-mapper render data/columbia/ -v
+watershed-mapper render data/columbia/ --bbox -122.2 46.7 -121.3 47.2 --output rainier.png
 
 # Show only major watershed divides
 watershed-mapper render data/ --threshold-pct 75

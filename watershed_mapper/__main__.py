@@ -6,22 +6,34 @@ import argparse
 import sys
 
 
+def _parse_bbox(raw: list[str] | None) -> tuple[float, float, float, float] | None:
+    """Parse and check a --bbox argument; exit with a message if it is invalid."""
+    if not raw:
+        return None
+    try:
+        parts = [float(x) for x in raw]
+        if len(parts) != 4:
+            raise ValueError
+    except ValueError:
+        print(
+            "Error: --bbox requires exactly 4 floats: lon_min lat_min lon_max lat_max",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    lon_min, lat_min, lon_max, lat_max = parts
+    if not (lon_min < lon_max and lat_min < lat_max):
+        print(
+            "Error: --bbox needs lon_min < lon_max and lat_min < lat_max",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    return tuple(parts)
+
+
 def cmd_fetch(args: argparse.Namespace) -> None:
     from .fetch import fetch_region
 
-    bbox = None
-    if args.bbox:
-        try:
-            parts = [float(x) for x in args.bbox]
-            if len(parts) != 4:
-                raise ValueError
-            bbox = tuple(parts)
-        except ValueError:
-            print(
-                "Error: --bbox requires exactly 4 floats: lon_min lat_min lon_max lat_max",
-                file=sys.stderr,
-            )
-            raise SystemExit(1)
+    bbox = _parse_bbox(args.bbox)
 
     fetch_region(
         output_dir=args.output,
@@ -34,11 +46,12 @@ def cmd_render(args: argparse.Namespace) -> None:
     from .fetch import load_cached
     from .network import build_network, print_stats
     from .adjacency import build_adjacency, cache_key, load_edge_cache, save_edge_cache
-    from .render import vrender
+    from .render import vrender, view_extent, crop_to_extent, _ALBERS_CONUS
 
     from .verbose import phase, lonlat_bounds, print_bounds
 
     v = args.verbose
+    bbox = _parse_bbox(args.bbox)
     with phase("total", v):
         print("Loading cached data …", file=sys.stderr)
         with phase("load", v):
@@ -76,6 +89,19 @@ def cmd_render(args: argparse.Namespace) -> None:
             print("No adjacency edges found. Check that catchments overlap the flowline network.", file=sys.stderr)
             raise SystemExit(1)
 
+        extent = None
+        if bbox is not None:
+            with phase("crop", v):
+                extent = view_extent(bbox, _ALBERS_CONUS)
+                catchments, flowlines, waterbodies, edges = crop_to_extent(
+                    extent, _ALBERS_CONUS, catchments, flowlines, waterbodies, edges,
+                )
+            if v:
+                print_bounds("view", bbox)
+            if not edges:
+                print("No adjacency edges inside --bbox; check it overlaps the data bounds.", file=sys.stderr)
+                raise SystemExit(1)
+
         print(f"Rendering {len(edges)} edges → {args.output!r} …", file=sys.stderr)
         with phase("render", v):
             vrender(
@@ -92,6 +118,7 @@ def cmd_render(args: argparse.Namespace) -> None:
                 log_scale=not args.linear,
                 flowline_width=args.flowline_width,
                 smoothing=args.smoothing,
+                extent=extent,
                 verbose=v,
             )
 
@@ -199,6 +226,16 @@ def main() -> None:
         ),
     )
 
+    rend_p.add_argument(
+        "--bbox",
+        nargs=4,
+        metavar=("LON_MIN", "LAT_MIN", "LON_MAX", "LAT_MAX"),
+        help=(
+            "Render only this WGS-84 box. Line-width defaults are computed "
+            "from the edges in view. `--verbose` prints the data bounds in "
+            "this form."
+        ),
+    )
     rend_p.add_argument(
         "--no-cache", action="store_true", default=False, dest="no_cache",
         help=(
