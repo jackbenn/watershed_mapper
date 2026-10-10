@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 27 · Schema: v1
+Prefix: WSHED · Next ID: 28 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -370,12 +370,13 @@ later. Without the flag, output is unchanged.
 
 ## [WSHED-24] `render --bbox` to crop to a sub-region
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** unknown
 - **Size:** session
 - **Depends on:** none
 - **Tags:** rendering, cli
 - **Related:** WSHED-3, WSHED-9, WSHED-21, WSHED-23
+- **Commits:** 757c56c
 
 Render only a sub-region of the cached data, with automatic parameters
 recomputed for the cropped view, so zooming in reveals finer structure rather
@@ -384,8 +385,16 @@ LAT_MAX` form as `fetch --bbox`, so bounds printed by WSHED-23 can be pasted
 and tweaked. Fast iteration benefits from WSHED-3.
 
 ### Acceptance criteria
-- [ ] `render --bbox` limits the rendered extent to the box
-- [ ] Auto threshold and widths are computed from edges inside the box only
+- [x] `render --bbox` limits the rendered extent to the box
+- [x] Auto threshold and widths are computed from edges inside the box only
+
+### Notes
+- 2026-10-10: Done. The box defines the view as the projected rectangle
+  covering it, so the frame is filled rather than showing a tilted box with
+  empty corners. A Rainier crop of Columbia renders in 5.6 s with the cache,
+  and is far more legible than the full map, which supports WSHED-21's
+  density diagnosis. The figure keeps its `--width`/`--height`, so a box
+  with a different aspect ratio is letterboxed.
 
 ## [WSHED-25] `--lake-threshold` is ignored
 
@@ -413,3 +422,30 @@ then make code, docstring and README agree.
 The help for `--line-threshold` says the default is the 25th percentile; the
 actual default comes from `--threshold-pct`, which defaults to 50. The project
 memory notes the same stale "25th percentile".
+
+## [WSHED-27] Faster drawing: whole-line collections, drop the land union
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** rendering, performance
+- **Related:** WSHED-3, WSHED-19
+
+After WSHED-3 and WSHED-19, a cached Columbia render is 71 s, nearly all of it
+drawing: boundary-line Chaikin smoothing 28 s, flowlines 14 s, land union
+9 s, save 8 s, waterbodies 5–8 s.
+
+- **Boundary lines and flowlines** build a Python list with one entry per
+  segment. Each edge has a single width along its length, so whole smoothed
+  polylines can go to `LineCollection` instead of per-segment pairs, and
+  Chaikin can be vectorized with numpy over each coordinate array.
+- **Land union** (`unary_union` of every catchment) is drawn in `bg_color`,
+  the same colour as the axes background, so it likely has no visible effect
+  and could be removed — confirm first.
+- **Waterbodies** are added as one `PathPatch` per polygon; a single
+  `PathCollection` (or one compound path) may be faster.
+
+### Acceptance criteria
+- [ ] Cached Columbia render time drops substantially (target: under 30 s)
+- [ ] Output is visually unchanged; any pixel differences are explained
