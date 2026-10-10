@@ -66,6 +66,11 @@ gpkg files) would make iterating on rendering parameters much faster.
   `unary_union` over all catchments and pure-Python Chaikin loop may cost as
   much. Measure each phase (WSHED-23) before assuming the cache is the whole
   win.
+- 2026-10-10: `render -v` on Columbia, total 150 s: load 1.5, network 0.4,
+  adjacency 22.4, then render 125.8 — project 63.7, land union 8.6,
+  boundary lines (Chaikin) 27.0, flowlines 13.4, waterbodies 5.4, save 7.1.
+  Caching adjacency alone saves ~15% of a render. Projection is the
+  largest single cost (see WSHED-19).
 
 ## [WSHED-4] Shoreline ring-distance (Phase 2)
 
@@ -263,6 +268,13 @@ would save some work on sparse maps.
 - [ ] Only edges that survive filtering are projected
 - [ ] Rendered output is unchanged
 
+### Notes
+- 2026-10-10: Projection takes 64 s of a 150 s Columbia render — the largest
+  single phase. Besides projecting only visible edges, the per-edge
+  `shapely_transform` with a Python callback could be replaced by a
+  vectorized transform (`GeoSeries.to_crs`, or projecting once and caching
+  projected geometry with WSHED-3).
+
 ## [WSHED-21] Scale-aware automatic line-width defaults
 
 - **Status:** question
@@ -326,12 +338,13 @@ currently keeps only `hydroseq`/`dnhydroseq` from it.
 
 ## [WSHED-23] `--verbose` flag with timing and data bounds
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** unknown
 - **Size:** quick
 - **Depends on:** none
 - **Tags:** cli, ux, logging
 - **Related:** WSHED-3, WSHED-14, WSHED-24
+- **Commits:** 19bd1aa
 
 A `--verbose` flag that prints timing for each phase (load, network,
 adjacency, render) and the bounding box of the loaded data. The bounds should
@@ -340,9 +353,9 @@ LAT_MAX`) so they can be copied and tweaked. More diagnostics may be added
 later. Without the flag, output is unchanged.
 
 ### Acceptance criteria
-- [ ] `--verbose` prints per-phase timing
-- [ ] `--verbose` prints the data bounds as a line pasteable after `--bbox`
-- [ ] Without `--verbose`, output is unchanged
+- [x] `--verbose` prints per-phase timing
+- [x] `--verbose` prints the data bounds as a line pasteable after `--bbox`
+- [x] Without `--verbose`, output is unchanged
 
 ## [WSHED-24] `render --bbox` to crop to a sub-region
 
