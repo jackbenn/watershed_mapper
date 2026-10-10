@@ -1,0 +1,391 @@
+# Backlog — watershed_mapper
+
+Prefix: WSHED · Next ID: 27 · Schema: v1
+
+Ideas and next steps, one item per `##` section. Not commitments. Items keep
+their ID forever and never move; `Status` and `Priority` carry what the old
+grouping and ordering used to carry.
+
+## [WSHED-1] Multi-HUC stitching
+
+- **Status:** ready
+- **Priority:** P2
+- **Size:** multi
+- **Depends on:** none
+- **Tags:** data, fetch
+
+`fetch` currently downloads one HUC-8 or one bounding box at a time.
+Supporting a list of HUCs (or a HUC-4/HUC-2 code that expands to its
+constituent HUC-8s) and merging the resulting GeoPackages would make it easy
+to render full river basins without manually picking a bbox.
+
+### Acceptance criteria
+- [ ] `fetch` accepts more than one HUC-8 code in a single invocation
+- [ ] A HUC-4 or HUC-2 code expands to its constituent HUC-8s
+- [ ] The merged GeoPackage renders equivalently to a single-HUC fetch
+
+## [WSHED-2] Warn when a bbox clips catchments mid-polygon
+
+- **Status:** ready
+- **Priority:** P3
+- **Size:** session
+- **Depends on:** none
+- **Tags:** data, fetch
+
+A bbox fetch clips catchment polygons at the box edge, producing a ragged
+diagonal boundary (visible on the Columbia map). A HUC-based fetch always
+produces clean watershed-aligned edges. Detecting and warning when a bbox
+clips catchments mid-polygon is the useful first step; actually cleaning the
+boundary is a larger job and not in scope here.
+
+### Acceptance criteria
+- [ ] A bbox fetch that clips catchments emits a warning naming the count
+- [ ] A HUC-based fetch, and a bbox that happens to clip nothing, stay silent
+
+## [WSHED-3] Incremental cache for the adjacency graph
+
+- **Status:** ready
+- **Priority:** P2
+- **Size:** session
+- **Depends on:** none
+- **Tags:** data, performance
+- **Related:** WSHED-23, WSHED-24
+
+Re-running `render` recomputes the full adjacency and distance graph from
+scratch each time. Caching the edge list (`AdjEdge` pickled alongside the
+gpkg files) would make iterating on rendering parameters much faster.
+
+### Acceptance criteria
+- [ ] The edge list is written beside the source gpkg files after a build
+- [ ] A second `render` with unchanged inputs reuses the cache instead of rebuilding
+- [ ] Changed input data invalidates the cache rather than being silently reused
+
+### Notes
+- 2026-10-10: On `data/columbia` (32,661 catchments, 93,005 edges) the
+  adjacency build takes 24 s. The render stage was not timed; its
+  `unary_union` over all catchments and pure-Python Chaikin loop may cost as
+  much. Measure each phase (WSHED-23) before assuming the cache is the whole
+  win.
+
+## [WSHED-4] Shoreline ring-distance (Phase 2)
+
+- **Status:** idea
+- **Priority:** P3
+- **Size:** multi
+- **Depends on:** none
+- **Tags:** algorithm
+
+Currently, pairs of catchments whose shared boundary crosses a waterbody are
+dropped entirely, and the waterbody fill masks the gap. For narrow isthmuses
+or inlets this produces a flat opaque stripe where a gradient would be more
+informative.
+
+An alternative: compute river distance around the shoreline ring (following
+the lake boundary) so that opposite-bank catchments get a large but finite
+distance rather than infinity.
+
+## [WSHED-5] Stream-order weighting of river distance
+
+- **Status:** idea
+- **Priority:** P3
+- **Size:** session
+- **Depends on:** none
+- **Tags:** algorithm
+- **Related:** WSHED-22
+
+River distance counts all reaches equally by length. Weighting by Strahler or
+Shreve stream order so that larger rivers "count more" per km might produce a
+more visually intuitive gradient, with main-stem crossings reading as stronger
+divides than crossing a headwater tributary.
+
+Shares a prerequisite with WSHED-10 (stream order available from the NHDPlus
+attributes) but neither blocks the other.
+
+### Notes
+- 2026-10-10: Of uncertain value. River distance already makes the divide
+  between two large tributaries long, since their water meets far downstream;
+  weighting mostly stretches the scale further. WSHED-22 (weight by the order
+  of the confluence reach instead of distance) is the more promising variant.
+
+## [WSHED-9] SVG output
+
+- **Status:** ready
+- **Priority:** P2
+- **Size:** session
+- **Depends on:** none
+- **Tags:** rendering, output
+- **Related:** WSHED-24
+
+The current pipeline is all vector geometry internally; emitting SVG instead
+of (or alongside) PNG would give lossless output that scales to any size and
+can be edited in Illustrator/Inkscape.
+
+### Acceptance criteria
+- [ ] `render` can emit SVG, chosen by output extension or an explicit flag
+- [ ] The SVG opens in Inkscape with lines as editable paths, not a raster embed
+- [ ] PNG output is unchanged
+
+### Notes
+- 2026-10-10: The motivating problem is that zooming into the PNG shows
+  pixels. SVG fixes that, but stroke widths scale with zoom, so the ratio of
+  line width to gap — and so the busyness — is the same at every zoom. For
+  seeing finer structure, a cropped re-render (WSHED-24) is the tool; a custom
+  writer using `vector-effect="non-scaling-stroke"` is a possible extra.
+  File size is a concern: Columbia has ~93k edges, multiplied into many more
+  segments by Chaikin smoothing. Grouping segments into one `<path>` per edge
+  (or per width bucket) rather than one element per segment would help.
+
+## [WSHED-10] Flowline width by stream order
+
+- **Status:** ready
+- **Priority:** P3
+- **Size:** session
+- **Depends on:** none
+- **Tags:** rendering
+
+Flowlines are currently uniform width. Encoding Strahler order or upstream
+drainage area as stroke width would make the river hierarchy visible at a
+glance and give the map a more traditional look.
+
+### Acceptance criteria
+- [ ] Flowline stroke width derives from stream order or drainage area
+- [ ] The mapping is tunable, and uniform width remains available
+
+## [WSHED-11] Elevation / hillshade background
+
+- **Status:** idea
+- **Priority:** P4
+- **Size:** multi
+- **Depends on:** none
+- **Tags:** rendering, data
+
+A DEM-derived hillshade or hypsometric tint behind the watershed lines would
+add terrain context. Could be fetched from 3DEP/SRTM for the same bbox.
+
+Note this reintroduces a raster fetch and a raster dependency to a pipeline
+that is currently all-vector — worth weighing before starting.
+
+## [WSHED-12] Cartographic extras
+
+- **Status:** ready
+- **Priority:** P4
+- **Size:** session
+- **Depends on:** none
+- **Tags:** rendering
+
+Scale bar, north arrow, basic title/attribution. Low priority but useful for
+sharing output images.
+
+### Acceptance criteria
+- [ ] Scale bar, north arrow, and title/attribution can each be turned on
+- [ ] Each is correct for the active CRS and extent
+- [ ] All default to off, so existing output is unchanged
+
+## [WSHED-14] Distance distribution preview
+
+- **Status:** ready
+- **Priority:** P2
+- **Size:** session
+- **Depends on:** none
+- **Tags:** ux, cli
+
+Before committing to a full render, print (or plot) a histogram of finite
+river distances and show where the current `--threshold-pct` falls. Would make
+tuning the threshold much less of a guess-and-check process.
+
+### Acceptance criteria
+- [ ] A flag prints the distribution of finite river distances without rendering
+- [ ] The position of the current `--threshold-pct` is marked
+- [ ] It runs off the cached adjacency graph when one exists (see WSHED-3)
+
+## [WSHED-15] Progress bar for adjacency and intersection
+
+- **Status:** ready
+- **Priority:** P3
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** ux
+
+The adjacency spatial join and geometry intersection loop are the slow steps
+on large regions. A simple tqdm progress bar would make the wait less opaque.
+
+### Acceptance criteria
+- [ ] Both slow phases report progress
+- [ ] Output stays sane when not attached to a TTY
+
+## [WSHED-16] `--crs` option
+
+- **Status:** ready
+- **Priority:** P3
+- **Size:** session
+- **Depends on:** none
+- **Tags:** ux, cli
+
+The rendering CRS is hardcoded to Albers CONUS (EPSG:5070), which distorts
+non-CONUS regions. Exposing `--crs` and auto-detecting a sensible default from
+the data extent would support Alaska, Canada, and international data.
+
+### Acceptance criteria
+- [ ] `--crs` overrides the rendering CRS
+- [ ] With no flag, a default is chosen from the data extent
+- [ ] CONUS data still lands on EPSG:5070 by that default
+
+## [WSHED-18] Parallelise the adjacency loop
+
+- **Status:** ready
+- **Priority:** P3
+- **Size:** session
+- **Depends on:** none
+- **Tags:** performance
+
+The per-pair geometry intersection (`boundary.intersection`) is the bottleneck
+for large regions. It is embarrassingly parallel and could be distributed
+across cores with `multiprocessing` or `joblib`.
+
+### Acceptance criteria
+- [ ] The intersection loop runs across multiple cores
+- [ ] Output is identical to the serial path on the same input
+- [ ] Worker count is configurable, and 1 worker reproduces the serial path
+
+## [WSHED-19] Lazy geometry projection
+
+- **Status:** ready
+- **Priority:** P4
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** performance
+
+All edge geometries are projected to the rendering CRS at render time even if
+many will be filtered out (zero width). Projecting only the visible edges
+would save some work on sparse maps.
+
+### Acceptance criteria
+- [ ] Only edges that survive filtering are projected
+- [ ] Rendered output is unchanged
+
+## [WSHED-21] Scale-aware automatic line-width defaults
+
+- **Status:** question
+- **Priority:** P2
+- **Size:** session
+- **Depends on:** none
+- **Tags:** rendering, algorithm
+- **Related:** WSHED-14, WSHED-22
+
+Default renders are far too busy, with most visible borders at roughly the
+same heaviness. Find automatic defaults that give a readable map whatever the
+region, extent and output size.
+
+Measured on `data/columbia` at 1600×1200 (2026-10-10):
+
+- `--threshold-pct 50` draws 63% of all boundary length.
+- Visible widths, length-weighted, log mode: 25th/50th/75th/90th percentile =
+  0.85 / 1.59 / 2.35 / 2.8 pt (of max 3.0).
+- A typical catchment is ~3 km across, about 4 px at this scale — the same as
+  a 3 pt line, so drawn lines merge into texture.
+
+Root cause: the threshold is a percentile and width is in absolute points,
+so neither knows the map scale. Candidates to try:
+
+1. **Ink budget** — choose the threshold so drawn length × width covers a
+   target fraction (say 10–15%) of land area in output pixels.
+2. **Rank-based widths** — spread widths by percentile among visible edges
+   instead of a saturating exponential.
+3. Scale `max_width` to typical catchment spacing in pixels.
+
+**Linear vs log:** the four `temp-{linear,log}-{50,80}.png` renders look
+nearly identical — only 2.1% (at 50) and 0.9% (at 80) of pixels differ by
+more than 30 grey levels. Not a bug: `_auto_params` calibrates both modes so
+the half-width point falls at the median of visible distances, so they differ
+only in the tails. Whether `--linear` is worth keeping is part of this
+question.
+
+Output: a recommended default (and a new or revised implementation item), with
+comparison renders on at least the small HUC and Columbia.
+
+## [WSHED-22] Line weight from stream order at the confluence
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** algorithm, rendering
+- **Related:** WSHED-5, WSHED-10, WSHED-21
+
+An alternative metric to river distance: weight each boundary by the Strahler
+order (or log drainage area) of the reach where the two catchments' water
+first meets — the LCA reach, which is already computed. Two gullies that join
+immediately give order 2 (hairline); two major tributaries of the Columbia give
+7–8 (heavy); different watersheds give the maximum.
+
+Order is a small integer, which may make scale-independent defaults simple:
+draw orders ≥ (max order present − k), one width step per order.
+
+`streamorde` and `totdasqkm` are in the cached NHDPlus VAA; `fetch.py`
+currently keeps only `hydroseq`/`dnhydroseq` from it.
+
+## [WSHED-23] `--verbose` flag with timing and data bounds
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** cli, ux, logging
+- **Related:** WSHED-3, WSHED-14, WSHED-24
+
+A `--verbose` flag that prints timing for each phase (load, network,
+adjacency, render) and the bounding box of the loaded data. The bounds should
+be printed in the same form `--bbox` takes (`LON_MIN LAT_MIN LON_MAX
+LAT_MAX`) so they can be copied and tweaked. More diagnostics may be added
+later. Without the flag, output is unchanged.
+
+### Acceptance criteria
+- [ ] `--verbose` prints per-phase timing
+- [ ] `--verbose` prints the data bounds as a line pasteable after `--bbox`
+- [ ] Without `--verbose`, output is unchanged
+
+## [WSHED-24] `render --bbox` to crop to a sub-region
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** rendering, cli
+- **Related:** WSHED-3, WSHED-9, WSHED-21, WSHED-23
+
+Render only a sub-region of the cached data, with automatic parameters
+recomputed for the cropped view, so zooming in reveals finer structure rather
+than magnifying the same lines. Takes the same `LON_MIN LAT_MIN LON_MAX
+LAT_MAX` form as `fetch --bbox`, so bounds printed by WSHED-23 can be pasted
+and tweaked. Fast iteration benefits from WSHED-3.
+
+### Acceptance criteria
+- [ ] `render --bbox` limits the rendered extent to the box
+- [ ] Auto threshold and widths are computed from edges inside the box only
+
+## [WSHED-25] `--lake-threshold` is ignored
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** algorithm, bug
+
+`build_adjacency` skips every pair whose shared boundary touches *any*
+waterbody; `lake_threshold_km2` is accepted but never used, and
+`_large_lake_geoms` is never called. The module docstring says large-lake
+pairs get `river_dist = inf`, and the README says their shared coastline
+appears as a strong divide — neither happens. Decide the intended behaviour,
+then make code, docstring and README agree.
+
+## [WSHED-26] `--line-threshold` help text names the wrong default
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** cli, docs, bug
+
+The help for `--line-threshold` says the default is the 25th percentile; the
+actual default comes from `--threshold-pct`, which defaults to 50. The project
+memory notes the same stale "25th percentile".
