@@ -36,42 +36,53 @@ def cmd_render(args: argparse.Namespace) -> None:
     from .adjacency import build_adjacency
     from .render import vrender
 
-    print("Loading cached data …", file=sys.stderr)
-    flowlines, catchments, waterbodies = load_cached(args.data_dir)
+    from .verbose import phase, lonlat_bounds, print_bounds
 
-    print("Building reach network …", file=sys.stderr)
-    net = build_network(flowlines)
-    print_stats(net)
+    v = args.verbose
+    with phase("total", v):
+        print("Loading cached data …", file=sys.stderr)
+        with phase("load", v):
+            flowlines, catchments, waterbodies = load_cached(args.data_dir)
+        if v:
+            print_bounds("data", lonlat_bounds(catchments))
 
-    print("Building adjacency …", file=sys.stderr)
-    edges = build_adjacency(
-        catchments=catchments,
-        waterbodies=waterbodies,
-        comid_to_idx=net["comid_to_idx"],
-        net=net,
-        lake_threshold_km2=args.lake_threshold,
-    )
+        print("Building reach network …", file=sys.stderr)
+        with phase("network", v):
+            net = build_network(flowlines)
+        print_stats(net)
 
-    if not edges:
-        print("No adjacency edges found. Check that catchments overlap the flowline network.", file=sys.stderr)
-        raise SystemExit(1)
+        print("Building adjacency …", file=sys.stderr)
+        with phase("adjacency", v):
+            edges = build_adjacency(
+                catchments=catchments,
+                waterbodies=waterbodies,
+                comid_to_idx=net["comid_to_idx"],
+                net=net,
+                lake_threshold_km2=args.lake_threshold,
+            )
 
-    print(f"Rendering {len(edges)} edges → {args.output!r} …", file=sys.stderr)
-    vrender(
-        catchments=catchments,
-        waterbodies=waterbodies,
-        adj_edges=edges,
-        output_path=args.output,
-        flowlines=flowlines,
-        width_px=args.width,
-        height_px=args.height,
-        threshold_pct=args.threshold_pct,
-        threshold=args.line_threshold,
-        max_width=args.line_max_width,
-        log_scale=not args.linear,
-        flowline_width=args.flowline_width,
-        smoothing=args.smoothing,
-    )
+        if not edges:
+            print("No adjacency edges found. Check that catchments overlap the flowline network.", file=sys.stderr)
+            raise SystemExit(1)
+
+        print(f"Rendering {len(edges)} edges → {args.output!r} …", file=sys.stderr)
+        with phase("render", v):
+            vrender(
+                catchments=catchments,
+                waterbodies=waterbodies,
+                adj_edges=edges,
+                output_path=args.output,
+                flowlines=flowlines,
+                width_px=args.width,
+                height_px=args.height,
+                threshold_pct=args.threshold_pct,
+                threshold=args.line_threshold,
+                max_width=args.line_max_width,
+                log_scale=not args.linear,
+                flowline_width=args.flowline_width,
+                smoothing=args.smoothing,
+                verbose=v,
+            )
 
 
 def main() -> None:
@@ -174,6 +185,14 @@ def main() -> None:
         help=(
             "Waterbody area (km²) above which cross-boundary pairs are "
             "treated as opaque divides (default: 10.0)"
+        ),
+    )
+
+    rend_p.add_argument(
+        "--verbose", "-v", action="store_true", default=False,
+        help=(
+            "Print per-phase timing and the data bounds (in the form "
+            "--bbox takes) to stderr"
         ),
     )
 

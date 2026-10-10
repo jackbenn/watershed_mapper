@@ -222,6 +222,7 @@ def vrender(
     bg_color: str = "#e8e0d8",
     water_color: str = "#aac8e0",
     line_color: str = "black",
+    verbose: bool = False,
 ) -> None:
     """
     Render watershed boundary lines over catchment polygons to a PNG.
@@ -246,14 +247,18 @@ def vrender(
     bg_color       : background fill for land areas
     water_color    : fill for waterbody polygons
     line_color     : boundary line colour
+    verbose        : print timing for each rendering step to stderr
     """
     import geopandas as gpd
     from shapely.ops import unary_union, transform as shapely_transform
     import pyproj
+    from .verbose import Laps
 
     if not adj_edges:
         print("No adjacency edges; nothing to render.", flush=True)
         return
+
+    lap = Laps(verbose)
 
     # ── Project to rendering CRS ──────────────────────────────────────────
     src_crs = catchments.crs or "EPSG:4326"
@@ -275,6 +280,8 @@ def vrender(
         except Exception:
             proj_edges.append((e, e.geom))
 
+    lap("project")
+
     # ── Compute line widths ───────────────────────────────────────────────
     dists = np.array([e.river_dist for e in adj_edges], dtype=np.float64)
 
@@ -286,6 +293,7 @@ def vrender(
             log_half = auto_hp
 
     widths = _line_widths(dists, threshold, log_half, max_width, log_scale)
+    lap("widths")
 
     # ── Figure setup ──────────────────────────────────────────────────────
     dpi   = 100
@@ -307,6 +315,7 @@ def vrender(
             _draw_shapely(ax, land, facecolor=bg_color, edgecolor="none", zorder=0)
     except Exception:
         pass
+    lap("land union")
 
     # ── Boundary lines (drawn first so water covers them) ─────────────────
     all_segs:   list = []
@@ -332,6 +341,7 @@ def vrender(
             all_segs, linewidths=all_widths, colors=line_color, zorder=1
         )
         ax.add_collection(lc)
+    lap("boundary lines")
 
     # ── Flowlines (river channels, drawn over boundary lines) ─────────────
     if flowlines is not None and len(flowlines) > 0 and flowline_width > 0:
@@ -349,12 +359,14 @@ def vrender(
                 fl_segs, linewidths=flowline_width, colors=water_color, zorder=2
             )
             ax.add_collection(fl_lc)
+    lap("flowlines")
 
     # ── Waterbody fills (drawn last to mask lines inside water) ───────────
     if waterbodies is not None and len(waterbodies) > 0:
         for geom in waterbodies["geometry"]:
             if geom is not None and not geom.is_empty:
                 _draw_shapely(ax, geom, facecolor=water_color, edgecolor="none", zorder=3)
+    lap("waterbodies")
 
     # ── Set axis limits from catchment bounds ─────────────────────────────
     bounds = catchments.total_bounds   # (minx, miny, maxx, maxy)
@@ -365,6 +377,7 @@ def vrender(
 
     fig.savefig(output_path, dpi=dpi, bbox_inches=None)
     plt.close(fig)
+    lap("save")
     print(f"Saved {output_path}", flush=True)
 
 
