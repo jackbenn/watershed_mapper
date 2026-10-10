@@ -44,21 +44,22 @@ boundary is a larger job and not in scope here.
 
 ## [WSHED-3] Incremental cache for the adjacency graph
 
-- **Status:** ready
+- **Status:** done
 - **Priority:** P2
 - **Size:** session
 - **Depends on:** none
 - **Tags:** data, performance
 - **Related:** WSHED-23, WSHED-24
+- **Commits:** 4aafc20
 
 Re-running `render` recomputes the full adjacency and distance graph from
 scratch each time. Caching the edge list (`AdjEdge` pickled alongside the
 gpkg files) would make iterating on rendering parameters much faster.
 
 ### Acceptance criteria
-- [ ] The edge list is written beside the source gpkg files after a build
-- [ ] A second `render` with unchanged inputs reuses the cache instead of rebuilding
-- [ ] Changed input data invalidates the cache rather than being silently reused
+- [x] The edge list is written beside the source gpkg files after a build
+- [x] A second `render` with unchanged inputs reuses the cache instead of rebuilding
+- [x] Changed input data invalidates the cache rather than being silently reused
 
 ### Notes
 - 2026-10-10: On `data/columbia` (32,661 catchments, 93,005 edges) the
@@ -71,6 +72,12 @@ gpkg files) would make iterating on rendering parameters much faster.
   boundary lines (Chaikin) 27.0, flowlines 13.4, waterbodies 5.4, save 7.1.
   Caching adjacency alone saves ~15% of a render. Projection is the
   largest single cost (see WSHED-19).
+- 2026-10-10: Done. Cache is `adjacency.pkl`, keyed on a SHA-256 of the
+  three gpkg files, `--lake-threshold` and `CACHE_VERSION` (bump it when
+  `build_adjacency` output changes). One slot per data dir. `--no-cache`
+  forces a rebuild. Columbia: 150 s → 71 s on a cached run, combined with
+  WSHED-19. Remaining cost is rendering: Chaikin 28 s, flowlines 14 s,
+  land union 9 s, save 8 s, waterbodies 5–8 s.
 
 ## [WSHED-4] Shoreline ring-distance (Phase 2)
 
@@ -254,19 +261,20 @@ across cores with `multiprocessing` or `joblib`.
 
 ## [WSHED-19] Lazy geometry projection
 
-- **Status:** ready
+- **Status:** done
 - **Priority:** P4
 - **Size:** quick
 - **Depends on:** none
 - **Tags:** performance
+- **Commits:** 4aafc20
 
 All edge geometries are projected to the rendering CRS at render time even if
 many will be filtered out (zero width). Projecting only the visible edges
 would save some work on sparse maps.
 
 ### Acceptance criteria
-- [ ] Only edges that survive filtering are projected
-- [ ] Rendered output is unchanged
+- [x] Only edges that survive filtering are projected
+- [x] Rendered output is unchanged
 
 ### Notes
 - 2026-10-10: Projection takes 64 s of a 150 s Columbia render — the largest
@@ -274,6 +282,9 @@ would save some work on sparse maps.
   `shapely_transform` with a Python callback could be replaced by a
   vectorized transform (`GeoSeries.to_crs`, or projecting once and caching
   projected geometry with WSHED-3).
+- 2026-10-10: Done. Visible edges are projected in one vectorized
+  `shapely.transform` call after widths are computed. Columbia: 64 s → 0.9 s
+  (both layer and edge projection); output byte-identical.
 
 ## [WSHED-21] Scale-aware automatic line-width defaults
 
