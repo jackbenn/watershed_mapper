@@ -30,6 +30,20 @@ def _parse_bbox(raw: list[str] | None) -> tuple[float, float, float, float] | No
     return tuple(parts)
 
 
+def _parse_crs(raw: str | None) -> str | None:
+    """Check a --crs argument is something pyproj understands; exit if not."""
+    if raw is None:
+        return None
+    import pyproj
+
+    try:
+        pyproj.CRS.from_user_input(raw)
+    except pyproj.exceptions.CRSError as e:
+        print(f"Error: --crs {raw!r} is not a recognised CRS: {e}", file=sys.stderr)
+        raise SystemExit(1)
+    return raw
+
+
 def cmd_fetch(args: argparse.Namespace) -> None:
     from .fetch import fetch_region
 
@@ -46,18 +60,24 @@ def cmd_render(args: argparse.Namespace) -> None:
     from .fetch import load_cached
     from .network import build_network, print_stats
     from .adjacency import build_adjacency, cache_key, load_edge_cache, save_edge_cache
-    from .render import vrender, view_extent, crop_to_extent, _ALBERS_CONUS
+    from .render import vrender, view_extent, crop_to_extent, auto_crs, lonlat_bounds
 
-    from .verbose import phase, lonlat_bounds, print_bounds
+    from .verbose import phase, print_bounds
 
     v = args.verbose
     bbox = _parse_bbox(args.bbox)
+    crs = _parse_crs(args.crs)
     with phase("total", v):
         print("Loading cached data …", file=sys.stderr)
         with phase("load", v):
             flowlines, catchments, waterbodies = load_cached(args.data_dir)
+        data_bounds = lonlat_bounds(catchments)
         if v:
-            print_bounds("data", lonlat_bounds(catchments))
+            print_bounds("data", data_bounds)
+        if crs is None:
+            crs = auto_crs(bbox if bbox is not None else data_bounds)
+        if v:
+            print(f"[crs] {crs}", file=sys.stderr, flush=True)
 
         print("Building reach network …", file=sys.stderr)
         with phase("network", v):
@@ -92,9 +112,9 @@ def cmd_render(args: argparse.Namespace) -> None:
         extent = None
         if bbox is not None:
             with phase("crop", v):
-                extent = view_extent(bbox, _ALBERS_CONUS)
+                extent = view_extent(bbox, crs)
                 catchments, flowlines, waterbodies, edges = crop_to_extent(
-                    extent, _ALBERS_CONUS, catchments, flowlines, waterbodies, edges,
+                    extent, crs, catchments, flowlines, waterbodies, edges,
                 )
             if v:
                 print_bounds("view", bbox)
@@ -118,6 +138,7 @@ def cmd_render(args: argparse.Namespace) -> None:
                 log_scale=not args.linear,
                 flowline_width=args.flowline_width,
                 smoothing=args.smoothing,
+                crs=crs,
                 extent=extent,
                 verbose=v,
             )
@@ -234,6 +255,14 @@ def main() -> None:
             "Render only this WGS-84 box. Line-width defaults are computed "
             "from the edges in view. `--verbose` prints the data bounds in "
             "this form."
+        ),
+    )
+    rend_p.add_argument(
+        "--crs", default=None, metavar="CRS",
+        help=(
+            "Rendering projection: an EPSG code (e.g. EPSG:5070) or PROJ string. "
+            "Default: Albers Equal Area centred on the data or --bbox view, "
+            "so north is up"
         ),
     )
     rend_p.add_argument(

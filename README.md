@@ -76,6 +76,7 @@ watershed-mapper render DATA_DIR [OPTIONS]
 | `--smoothing N` | `2` | Chaikin corner-cutting iterations applied to boundary lines (0 = off) |
 | `--lake-threshold KM2` | `10.0` | Waterbody area (km²) above which cross-boundary pairs are suppressed; those boundaries appear as opaque divides |
 | `--bbox W S E N` | — | Render only this WGS-84 box (same form as `fetch --bbox`). Line-width defaults are recomputed from the edges in view, so a crop shows finer structure rather than magnifying the full map |
+| `--crs CRS` | auto | Rendering projection, as an EPSG code or PROJ string. Default: Albers Equal Area centred on the data (or the `--bbox` view), so north is up |
 | `--no-cache` | off | Rebuild the adjacency graph even when a valid cache exists |
 | `--verbose`, `-v` | off | Print per-phase timing and the data bounds to stderr. The bounds line is in the form `--bbox` takes, so it can be copied and tweaked |
 
@@ -161,6 +162,16 @@ right-skewed distribution of river distances (many short, few very long).
 the `--threshold-pct` percentile of finite river distances; the half-max point
 is placed at the geometric (log) or arithmetic (linear) midpoint of the visible
 range.
+
+### Projection
+
+Maps are drawn in an Albers Equal Area projection centred on the region being
+rendered: its central meridian runs through the middle of the view and its
+standard parallels are fitted to the view's latitude range. North is straight
+up along the centre line; near the left and right edges it tilts slightly,
+as it must in any projection that preserves shape and area. Pass `--crs` for
+a fixed projection, e.g. `--crs EPSG:5070` (US-wide Albers, which rotates
+regions far from 96°W).
 
 ### Waterbodies
 

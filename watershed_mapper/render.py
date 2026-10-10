@@ -190,13 +190,46 @@ def _apply_chaikin(
 
 # ── CRS / projection ──────────────────────────────────────────────────────────
 
-_ALBERS_CONUS = "EPSG:5070"   # NAD83 / Conus Albers
+def lonlat_bounds(gdf: "gpd.GeoDataFrame") -> tuple[float, float, float, float]:
+    """Return (lon_min, lat_min, lon_max, lat_max) of a GeoDataFrame in WGS-84."""
+    import pyproj
+
+    minx, miny, maxx, maxy = gdf.total_bounds
+    crs = gdf.crs or "EPSG:4326"
+    if pyproj.CRS(crs).equals(pyproj.CRS("EPSG:4326")):
+        return float(minx), float(miny), float(maxx), float(maxy)
+    tr = pyproj.Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+    return tuple(float(v) for v in tr.transform_bounds(minx, miny, maxx, maxy))
+
+
+def auto_crs(bbox: tuple[float, float, float, float]) -> str:
+    """
+    Albers Equal Area projection centred on a WGS-84 box, so north is up
+    along the central meridian through the middle of the map.
+
+    Standard parallels follow the one-sixth rule: inset one sixth of the
+    latitude range from each edge.  A box straddling the equator would give
+    a degenerate cone, so it falls back to Lambert Azimuthal Equal Area.
+    """
+    lon_min, lat_min, lon_max, lat_max = bbox
+    lon_0 = (lon_min + lon_max) / 2.0
+    lat_0 = (lat_min + lat_max) / 2.0
+    inset = (lat_max - lat_min) / 6.0
+    lat_1, lat_2 = lat_min + inset, lat_max - inset
+    if abs(lat_1 + lat_2) < 1.0:
+        return f"+proj=laea +lat_0={lat_0:.4f} +lon_0={lon_0:.4f} +datum=WGS84 +units=m +no_defs"
+    return (
+        f"+proj=aea +lat_0={lat_0:.4f} +lon_0={lon_0:.4f} "
+        f"+lat_1={lat_1:.4f} +lat_2={lat_2:.4f} +datum=WGS84 +units=m +no_defs"
+    )
 
 
 def _project_geodataframe(gdf: "gpd.GeoDataFrame", target_crs: str) -> "gpd.GeoDataFrame":
+    import pyproj
+
     if gdf.crs is None:
         gdf = gdf.set_crs("EPSG:4326")
-    if str(gdf.crs) != target_crs:
+    if not gdf.crs.equals(pyproj.CRS(target_crs)):
         gdf = gdf.to_crs(target_crs)
     return gdf
 
@@ -205,7 +238,7 @@ def _project_geodataframe(gdf: "gpd.GeoDataFrame", target_crs: str) -> "gpd.GeoD
 
 def view_extent(
     bbox: tuple[float, float, float, float],
-    crs: str = _ALBERS_CONUS,
+    crs: str,
 ) -> tuple[float, float, float, float]:
     """
     Projected rectangle (minx, miny, maxx, maxy) in crs that covers a WGS-84
@@ -278,7 +311,7 @@ def vrender(
     max_width: float = 3.0,
     log_scale: bool = True,
     flowline_width: float = 0.4,
-    crs: str = _ALBERS_CONUS,
+    crs: str | None = None,
     smoothing: int = 2,
     extent: tuple[float, float, float, float] | None = None,
     bg_color: str = "#e8e0d8",
@@ -304,7 +337,8 @@ def vrender(
     max_width      : maximum line width in points
     log_scale      : use log-space distance mapping (default True); False = linear
     flowline_width : flowline stroke width in points (0 = hidden)
-    crs            : target projection for rendering (default: Albers CONUS)
+    crs            : target projection for rendering (anything pyproj accepts);
+                     default is auto_crs() centred on the catchments
     smoothing      : Chaikin iterations (0 = off)
     extent         : (minx, miny, maxx, maxy) view in crs; default is the
                      catchments' bounds
@@ -326,6 +360,8 @@ def vrender(
     lap = Laps(verbose)
 
     # ── Project to rendering CRS ──────────────────────────────────────────
+    if crs is None:
+        crs = auto_crs(lonlat_bounds(catchments))
     src_crs = catchments.crs or "EPSG:4326"
     catchments  = _project_geodataframe(catchments.copy(), crs)
     if waterbodies is not None and len(waterbodies) > 0:
