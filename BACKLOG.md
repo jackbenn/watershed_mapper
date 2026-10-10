@@ -227,20 +227,31 @@ on large regions. A simple tqdm progress bar would make the wait less opaque.
 
 ## [WSHED-16] `--crs` option
 
-- **Status:** ready
+- **Status:** done
 - **Priority:** P3
 - **Size:** session
 - **Depends on:** none
 - **Tags:** ux, cli
+- **Commits:** 5803371
 
 The rendering CRS is hardcoded to Albers CONUS (EPSG:5070), which distorts
 non-CONUS regions. Exposing `--crs` and auto-detecting a sensible default from
 the data extent would support Alaska, Canada, and international data.
 
 ### Acceptance criteria
-- [ ] `--crs` overrides the rendering CRS
-- [ ] With no flag, a default is chosen from the data extent
-- [ ] CONUS data still lands on EPSG:5070 by that default
+- [x] `--crs` overrides the rendering CRS
+- [x] With no flag, a default is chosen from the data extent
+- [x] The default is an Albers projection centred on the data (or the
+  `--bbox` view), so north is up at the centre of the map
+
+### Notes
+- 2026-10-10: EPSG:5070 also rotates CONUS maps: north is up only on its
+  central meridian (96°W), and rotates by about 0.6 × the longitude offset —
+  roughly 15° for Columbia at 121°W. Criterion changed from "CONUS data still
+  lands on EPSG:5070" to a centred Albers default, with Jack's sign-off.
+- 2026-10-10: Done. Centred Albers (one-sixth-rule parallels; LAEA if the
+  view straddles the equator). `--crs EPSG:5070` reproduces old output
+  byte-for-byte. `-v` prints the projection in use.
 
 ## [WSHED-18] Parallelise the adjacency loop
 
