@@ -250,7 +250,8 @@ def vrender(
     verbose        : print timing for each rendering step to stderr
     """
     import geopandas as gpd
-    from shapely.ops import unary_union, transform as shapely_transform
+    import shapely
+    from shapely.ops import unary_union
     import pyproj
     from .verbose import Laps
 
@@ -268,19 +269,7 @@ def vrender(
     else:
         waterbodies = None
 
-    # Project edge geometries (they are in the original catchment CRS)
-    _proj = pyproj.Transformer.from_crs(src_crs, crs, always_xy=True)
-    def _project_geom(g):
-        return shapely_transform(_proj.transform, g)
-
-    proj_edges = []
-    for e in adj_edges:
-        try:
-            proj_edges.append((e, _project_geom(e.geom)))
-        except Exception:
-            proj_edges.append((e, e.geom))
-
-    lap("project")
+    lap("project layers")
 
     # ── Compute line widths ───────────────────────────────────────────────
     dists = np.array([e.river_dist for e in adj_edges], dtype=np.float64)
@@ -294,6 +283,21 @@ def vrender(
 
     widths = _line_widths(dists, threshold, log_half, max_width, log_scale)
     lap("widths")
+
+    # ── Project visible edge geometries (in the original catchment CRS) ───
+    visible = np.flatnonzero(widths > 0.0)
+    _proj = pyproj.Transformer.from_crs(src_crs, crs, always_xy=True)
+
+    def _project_coords(xy: np.ndarray) -> np.ndarray:
+        x, y = _proj.transform(xy[:, 0], xy[:, 1])
+        return np.column_stack([x, y])
+
+    vis_geoms = shapely.transform(
+        np.array([adj_edges[i].geom for i in visible], dtype=object),
+        _project_coords,
+    )
+    vis_widths = widths[visible]
+    lap(f"project edges ({len(visible)} of {len(adj_edges)} visible)")
 
     # ── Figure setup ──────────────────────────────────────────────────────
     dpi   = 100
@@ -321,10 +325,7 @@ def vrender(
     all_segs:   list = []
     all_widths: list = []
 
-    for (edge, proj_geom), w in zip(proj_edges, widths):
-        if w <= 0.0:
-            continue
-
+    for proj_geom, w in zip(vis_geoms, vis_widths):
         linestrings = _geom_to_linestrings(proj_geom)
         for coords in linestrings:
             if smoothing > 0:

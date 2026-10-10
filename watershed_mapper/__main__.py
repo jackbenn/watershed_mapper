@@ -33,7 +33,7 @@ def cmd_fetch(args: argparse.Namespace) -> None:
 def cmd_render(args: argparse.Namespace) -> None:
     from .fetch import load_cached
     from .network import build_network, print_stats
-    from .adjacency import build_adjacency
+    from .adjacency import build_adjacency, cache_key, load_edge_cache, save_edge_cache
     from .render import vrender
 
     from .verbose import phase, lonlat_bounds, print_bounds
@@ -51,15 +51,26 @@ def cmd_render(args: argparse.Namespace) -> None:
             net = build_network(flowlines)
         print_stats(net)
 
-        print("Building adjacency …", file=sys.stderr)
-        with phase("adjacency", v):
-            edges = build_adjacency(
-                catchments=catchments,
-                waterbodies=waterbodies,
-                comid_to_idx=net["comid_to_idx"],
-                net=net,
-                lake_threshold_km2=args.lake_threshold,
-            )
+        edges = None
+        with phase("adjacency cache check", v):
+            key = cache_key(args.data_dir, args.lake_threshold)
+            if not args.no_cache:
+                edges = load_edge_cache(args.data_dir, key)
+        if edges is not None:
+            print(f"Using cached adjacency ({len(edges)} edges).", file=sys.stderr)
+        else:
+            print("Building adjacency …", file=sys.stderr)
+            with phase("adjacency", v):
+                edges = build_adjacency(
+                    catchments=catchments,
+                    waterbodies=waterbodies,
+                    comid_to_idx=net["comid_to_idx"],
+                    net=net,
+                    lake_threshold_km2=args.lake_threshold,
+                )
+            if edges:
+                with phase("adjacency cache write", v):
+                    save_edge_cache(args.data_dir, key, edges)
 
         if not edges:
             print("No adjacency edges found. Check that catchments overlap the flowline network.", file=sys.stderr)
@@ -188,6 +199,13 @@ def main() -> None:
         ),
     )
 
+    rend_p.add_argument(
+        "--no-cache", action="store_true", default=False, dest="no_cache",
+        help=(
+            "Rebuild the adjacency graph even if a valid cache exists "
+            "(the fresh result is still written to the cache)"
+        ),
+    )
     rend_p.add_argument(
         "--verbose", "-v", action="store_true", default=False,
         help=(

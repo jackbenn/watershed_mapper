@@ -178,3 +178,61 @@ def _large_lake_geoms(
 def distances_array(edges: list[AdjEdge]) -> np.ndarray:
     """Return a 1-D float array of river distances from the edge list."""
     return np.array([e.river_dist for e in edges], dtype=np.float64)
+
+
+# ── Edge-list cache ───────────────────────────────────────────────────────────
+
+# Bump when AdjEdge or build_adjacency changes in a way that alters its output,
+# so caches written by older code are rebuilt rather than reused.
+CACHE_VERSION = 1
+CACHE_FILENAME = "adjacency.pkl"
+_SOURCE_FILES = ("flowlines.gpkg", "catchments.gpkg", "waterbodies.gpkg")
+
+
+def cache_key(data_dir: str, lake_threshold_km2: float) -> str:
+    """Hash of the source GeoPackages' contents plus build parameters."""
+    import hashlib
+    import os
+
+    h = hashlib.sha256()
+    h.update(f"v{CACHE_VERSION} lake={lake_threshold_km2!r}".encode())
+    for name in _SOURCE_FILES:
+        path = os.path.join(data_dir, name)
+        h.update(name.encode())
+        if not os.path.exists(path):
+            h.update(b"<missing>")
+            continue
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    return h.hexdigest()
+
+
+def load_edge_cache(data_dir: str, key: str) -> Optional[list[AdjEdge]]:
+    """Return cached edges if the cache exists and matches key, else None."""
+    import os
+    import pickle
+
+    path = os.path.join(data_dir, CACHE_FILENAME)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            payload = pickle.load(f)
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or payload.get("key") != key:
+        return None
+    return payload["edges"]
+
+
+def save_edge_cache(data_dir: str, key: str, edges: list[AdjEdge]) -> None:
+    """Write edges beside the source files, atomically."""
+    import os
+    import pickle
+
+    path = os.path.join(data_dir, CACHE_FILENAME)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        pickle.dump({"key": key, "edges": edges}, f, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(tmp, path)

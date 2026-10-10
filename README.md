@@ -75,7 +75,13 @@ watershed-mapper render DATA_DIR [OPTIONS]
 | `--flowline-width W` | `0.4` | Stroke width for river flowlines in points; set to `0` to hide them |
 | `--smoothing N` | `2` | Chaikin corner-cutting iterations applied to boundary lines (0 = off) |
 | `--lake-threshold KM2` | `10.0` | Waterbody area (km²) above which cross-boundary pairs are suppressed; those boundaries appear as opaque divides |
+| `--no-cache` | off | Rebuild the adjacency graph even when a valid cache exists |
 | `--verbose`, `-v` | off | Print per-phase timing and the data bounds to stderr. The bounds line is in the form `--bbox` takes, so it can be copied and tweaked |
+
+The first render of a data directory builds the adjacency graph (the slow
+step) and caches it as `adjacency.pkl` beside the `.gpkg` files; later renders
+reuse it. The cache is rebuilt automatically when the data files or
+`--lake-threshold` change.
 
 ```bash
 watershed-mapper render data/ --output map.png
