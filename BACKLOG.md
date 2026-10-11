@@ -96,6 +96,12 @@ An alternative: compute river distance around the shoreline ring (following
 the lake boundary) so that opposite-bank catchments get a large but finite
 distance rather than infinity.
 
+### Notes
+- 2026-10-10: Premise changed by WSHED-25. Borders crossing water are no
+  longer dropped and opposite-bank pairs keep their real (finite) river
+  distance, hidden under the lake fill. What remains of this item is whether
+  lake shores or narrow inlets should be drawn differently at all.
+
 ## [WSHED-5] Stream-order weighting of river distance
 
 - **Status:** idea
@@ -407,13 +413,14 @@ and tweaked. Fast iteration benefits from WSHED-3.
   density diagnosis. The figure keeps its `--width`/`--height`, so a box
   with a different aspect ratio is letterboxed.
 
-## [WSHED-25] `--lake-threshold` is ignored
+## [WSHED-25] Waterbody handling: `--lake-threshold` ignored, all types treated as lakes
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** unknown
 - **Size:** session
 - **Depends on:** none
-- **Tags:** algorithm, bug
+- **Tags:** algorithm, rendering, bug
+- **Commits:** 615c5e9
 
 `build_adjacency` skips every pair whose shared boundary touches *any*
 waterbody; `lake_threshold_km2` is accepted but never used, and
@@ -421,6 +428,28 @@ waterbody; `lake_threshold_km2` is accepted but never used, and
 pairs get `river_dist = inf`, and the README says their shared coastline
 appears as a strong divide — neither happens. Decide the intended behaviour,
 then make code, docstring and README agree.
+
+**Waterbody types.** The rule also ignores `ftype`. NHDPlus waterbodies
+include glaciers (`Ice Mass`), marshes (`SwampMarsh`) and playas as well as
+`LakePond` and `Reservoir`; in `data/columbia` there are 2,596 LakePond,
+193 SwampMarsh, 111 Ice Mass (136 km²), 48 Reservoir and 1 Playa. All are
+treated as lakes: borders touching them are dropped and they are filled blue
+over the lines. On Mount Rainier, 21 Ice Mass polygons (92 km²) erase the
+ridges between glacier-fed valleys, leaving a blank blue starburst.
+
+Proposed direction: only lakes and reservoirs hide borders; glaciers,
+marshes and playas are ignored by the adjacency rule. Glaciers may still be
+drawn, as a pale fill *under* the boundary lines.
+
+### Notes
+- 2026-10-10: Measured on Columbia: the old rule dropped 3.4% of pairs
+  (3.2% of border length), mostly LakePond. For borders touching a lake or
+  reservoir, the median share actually in water was 19%, and 39% had under
+  10% in water.
+- 2026-10-10: Done, with Jack's choices: keep all borders and let the lake
+  fill (over the lines) mask them; remove `--lake-threshold`; glaciers pale
+  near-white and marshes/playas faint sage, both beneath the lines.
+  `CACHE_VERSION` bumped to 2.
 
 ## [WSHED-26] `--line-threshold` help text names the wrong default
 
