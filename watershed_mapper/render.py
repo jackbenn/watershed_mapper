@@ -234,6 +234,24 @@ def _project_geodataframe(gdf: "gpd.GeoDataFrame", target_crs: str) -> "gpd.GeoD
     return gdf
 
 
+# ── Waterbody styling ─────────────────────────────────────────────────────────
+
+# NHDPlus waterbody ftypes drawn beneath the boundary lines rather than over
+# them: they are not open water, and borders running through them are real.
+_ICE_FTYPES   = {"Ice Mass"}
+_MARSH_FTYPES = {"SwampMarsh", "Playa"}
+
+
+def _split_waterbodies(waterbodies: "gpd.GeoDataFrame") -> tuple:
+    """Split into (open water, ice, marsh/playa) by ftype; all water if no ftype."""
+    if "ftype" not in waterbodies.columns:
+        return waterbodies, waterbodies.iloc[:0], waterbodies.iloc[:0]
+    ft = waterbodies["ftype"]
+    ice   = ft.isin(_ICE_FTYPES)
+    marsh = ft.isin(_MARSH_FTYPES)
+    return waterbodies[~ice & ~marsh], waterbodies[ice], waterbodies[marsh]
+
+
 # ── Cropping to a view ────────────────────────────────────────────────────────
 
 def view_extent(
@@ -316,6 +334,8 @@ def vrender(
     extent: tuple[float, float, float, float] | None = None,
     bg_color: str = "#e8e0d8",
     water_color: str = "#aac8e0",
+    ice_color: str = "#f6f8f9",
+    marsh_color: str = "#dde2d0",
     line_color: str = "black",
     verbose: bool = False,
 ) -> None:
@@ -325,7 +345,9 @@ def vrender(
     Parameters
     ----------
     catchments     : GeoDataFrame with featureid and geometry
-    waterbodies    : GeoDataFrame with geometry (drawn as flat water fills)
+    waterbodies    : GeoDataFrame with ftype and geometry.  Open water is
+                     filled over the boundary lines, masking them; glaciers
+                     and marshes/playas are tinted beneath the lines
     adj_edges      : list of AdjEdge from adjacency.build_adjacency()
     output_path    : destination PNG path
     width_px / height_px : output image size in pixels
@@ -343,7 +365,9 @@ def vrender(
     extent         : (minx, miny, maxx, maxy) view in crs; default is the
                      catchments' bounds
     bg_color       : background fill for land areas
-    water_color    : fill for waterbody polygons
+    water_color    : fill for open water (lakes, reservoirs) and flowlines
+    ice_color      : fill for glaciers (Ice Mass)
+    marsh_color    : fill for marshes and playas
     line_color     : boundary line colour
     verbose        : print timing for each rendering step to stderr
     """
@@ -421,6 +445,16 @@ def vrender(
         pass
     lap("land union")
 
+    # ── Glacier and marsh tints (beneath the boundary lines) ──────────────
+    open_water = None
+    if waterbodies is not None:
+        open_water, ice, marsh = _split_waterbodies(waterbodies)
+        for layer, color in ((marsh, marsh_color), (ice, ice_color)):
+            for geom in layer["geometry"]:
+                if geom is not None and not geom.is_empty:
+                    _draw_shapely(ax, geom, facecolor=color, edgecolor="none", zorder=0.5)
+    lap("ice and marsh")
+
     # ── Boundary lines (drawn first so water covers them) ─────────────────
     all_segs:   list = []
     all_widths: list = []
@@ -462,12 +496,12 @@ def vrender(
             ax.add_collection(fl_lc)
     lap("flowlines")
 
-    # ── Waterbody fills (drawn last to mask lines inside water) ───────────
-    if waterbodies is not None and len(waterbodies) > 0:
-        for geom in waterbodies["geometry"]:
+    # ── Open-water fills (drawn last to mask lines inside water) ──────────
+    if open_water is not None and len(open_water) > 0:
+        for geom in open_water["geometry"]:
             if geom is not None and not geom.is_empty:
                 _draw_shapely(ax, geom, facecolor=water_color, edgecolor="none", zorder=3)
-    lap("waterbodies")
+    lap("open water")
 
     # ── Set axis limits from the view extent or catchment bounds ─────────
     bounds = extent if extent is not None else catchments.total_bounds

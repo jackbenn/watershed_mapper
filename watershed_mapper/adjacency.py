@@ -8,10 +8,10 @@ Steps
    any boundary (predicate='touches').
 2. Filter self-joins and duplicates (keep pair where left_index < right_index).
 3. Extract shared boundary geometry via polygon boundary intersection.
-4. Waterbody masking: pairs whose shared boundary is adjacent to a large
-   waterbody (area > lake_threshold_km2) get river_distance = inf, so they
-   render as strong boundary lines (Phase 1 treatment).
-5. Compute river_distance for remaining pairs.
+4. Compute river_distance for each pair.
+
+Waterbodies play no part here: borders running into a lake are kept whole,
+and the renderer's lake fill, drawn over the lines, hides the part in water.
 
 Result is a list of AdjEdge namedtuples.
 """
@@ -29,17 +29,15 @@ class AdjEdge:
     comid_a: int
     comid_b: int
     geom: object          # Shapely geometry — shared boundary line(s)
-    river_dist: float     # km, or inf for cross-watershed / large-lake pairs
+    river_dist: float     # km, or inf for cross-watershed pairs
 
 
 # ── Main function ─────────────────────────────────────────────────────────────
 
 def build_adjacency(
     catchments: "gpd.GeoDataFrame",
-    waterbodies: "gpd.GeoDataFrame",
     comid_to_idx: dict[int, int],
     net: dict,
-    lake_threshold_km2: float = 10.0,
 ) -> list[AdjEdge]:
     """
     Build the list of adjacent catchment pairs with shared boundary geometry
@@ -48,10 +46,8 @@ def build_adjacency(
     Parameters
     ----------
     catchments        : GeoDataFrame with featureid (int) and geometry columns
-    waterbodies       : GeoDataFrame with ftype, fcode, areasqkm, geometry
     comid_to_idx      : comid → network index mapping (from build_network)
     net               : network dict (from build_network)
-    lake_threshold_km2: waterbody area above which cross-boundary pairs get inf
 
     Returns
     -------
@@ -87,18 +83,8 @@ def build_adjacency(
 
     print(f"  Found {len(joined)} adjacent pairs.", flush=True)
 
-    # ── Waterbody spatial index for fast intersection tests ───────────────
-    from shapely.strtree import STRtree
-    wb_geoms_list = (
-        list(waterbodies["geometry"])
-        if waterbodies is not None and len(waterbodies) > 0
-        else []
-    )
-    wb_tree = STRtree(wb_geoms_list) if wb_geoms_list else None
-
     # ── Build adjacency edges ─────────────────────────────────────────────
     edges: list[AdjEdge] = []
-    skipped_water = 0
 
     for row in joined.itertuples(index=False):
         fid_a = int(row.fid_left)
@@ -117,13 +103,6 @@ def build_adjacency(
         if shared is None or shared.is_empty:
             continue
 
-        # Skip pairs whose shared boundary crosses ANY waterbody —
-        # these are opposite-bank catchments bisected by a stream/lake.
-        # The waterbody fill in the render will cover those gaps cleanly.
-        if wb_tree is not None and _intersects_any(shared, wb_tree, wb_geoms_list):
-            skipped_water += 1
-            continue
-
         # River distance
         idx_a = comid_to_idx.get(fid_a)
         idx_b = comid_to_idx.get(fid_b)
@@ -133,44 +112,8 @@ def build_adjacency(
 
         edges.append(AdjEdge(comid_a=fid_a, comid_b=fid_b, geom=shared, river_dist=rdist))
 
-    print(
-        f"  Built {len(edges)} adjacency edges "
-        f"({skipped_water} skipped — cross-water boundaries).",
-        flush=True,
-    )
+    print(f"  Built {len(edges)} adjacency edges.", flush=True)
     return edges
-
-
-# ── Waterbody helpers ─────────────────────────────────────────────────────────
-
-def _intersects_any(shared_geom, tree: "STRtree", geom_list: list) -> bool:
-    """Return True if shared_geom intersects any geometry in geom_list (STRtree accelerated)."""
-    candidates = tree.query(shared_geom)
-    for idx in candidates:
-        try:
-            if geom_list[idx].intersects(shared_geom):
-                return True
-        except Exception:
-            pass
-    return False
-
-
-def _large_lake_geoms(
-    waterbodies: "gpd.GeoDataFrame",
-    threshold_km2: float,
-) -> Optional["gpd.GeoSeries"]:
-    """Return geometries of large lakes (area > threshold_km2), or None."""
-    if waterbodies is None or len(waterbodies) == 0:
-        return None
-
-    if "areasqkm" not in waterbodies.columns:
-        return None
-
-    large = waterbodies[waterbodies["areasqkm"] > threshold_km2]
-    if len(large) == 0:
-        return None
-
-    return large["geometry"]
 
 
 # ── Convenience: distance array for rendering ─────────────────────────────────
@@ -184,18 +127,18 @@ def distances_array(edges: list[AdjEdge]) -> np.ndarray:
 
 # Bump when AdjEdge or build_adjacency changes in a way that alters its output,
 # so caches written by older code are rebuilt rather than reused.
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 CACHE_FILENAME = "adjacency.pkl"
-_SOURCE_FILES = ("flowlines.gpkg", "catchments.gpkg", "waterbodies.gpkg")
+_SOURCE_FILES = ("flowlines.gpkg", "catchments.gpkg")
 
 
-def cache_key(data_dir: str, lake_threshold_km2: float) -> str:
-    """Hash of the source GeoPackages' contents plus build parameters."""
+def cache_key(data_dir: str) -> str:
+    """Hash of the source GeoPackages' contents and the cache format version."""
     import hashlib
     import os
 
     h = hashlib.sha256()
-    h.update(f"v{CACHE_VERSION} lake={lake_threshold_km2!r}".encode())
+    h.update(f"v{CACHE_VERSION}".encode())
     for name in _SOURCE_FILES:
         path = os.path.join(data_dir, name)
         h.update(name.encode())

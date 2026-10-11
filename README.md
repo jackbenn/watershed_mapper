@@ -74,7 +74,6 @@ watershed-mapper render DATA_DIR [OPTIONS]
 | `--linear` | off | Use linear distance mapping instead of log-space. Log-space (default) spreads the gradient evenly over a right-skewed distance distribution |
 | `--flowline-width W` | `0.4` | Stroke width for river flowlines in points; set to `0` to hide them |
 | `--smoothing N` | `2` | Chaikin corner-cutting iterations applied to boundary lines (0 = off) |
-| `--lake-threshold KM2` | `10.0` | Waterbody area (km²) above which cross-boundary pairs are suppressed; those boundaries appear as opaque divides |
 | `--bbox W S E N` | — | Render only this WGS-84 box (same form as `fetch --bbox`). Line-width defaults are recomputed from the edges in view, so a crop shows finer structure rather than magnifying the full map |
 | `--crs CRS` | auto | Rendering projection, as an EPSG code or PROJ string. Default: Albers Equal Area centred on the data (or the `--bbox` view), so north is up |
 | `--no-cache` | off | Rebuild the adjacency graph even when a valid cache exists |
@@ -82,8 +81,8 @@ watershed-mapper render DATA_DIR [OPTIONS]
 
 The first render of a data directory builds the adjacency graph (the slow
 step) and caches it as `adjacency.pkl` beside the `.gpkg` files; later renders
-reuse it. The cache is rebuilt automatically when the data files or
-`--lake-threshold` change.
+reuse it. The cache is rebuilt automatically when the flowline or catchment
+data changes.
 
 ```bash
 watershed-mapper render data/ --output map.png
@@ -175,8 +174,11 @@ regions far from 96°W).
 
 ### Waterbodies
 
-Large waterbodies (lakes, reservoirs) are rendered as flat fills. Adjacency
-pairs whose shared boundary crosses a waterbody are suppressed entirely — the
-water fill provides a clean visual mask. Pairs across a waterbody larger than
-`--lake-threshold` km² are removed, and their shared coastline appears as a
-strong divide.
+NHDPlus waterbodies are drawn by type:
+
+- **Lakes and reservoirs** are filled in water blue *over* the boundary lines.
+  Borders that run into a lake are kept whole, with their real river
+  distance; the fill hides the part in the water.
+- **Glaciers** (`Ice Mass`) get a pale near-white fill *beneath* the lines,
+  so the divides between glacier-fed valleys still show.
+- **Marshes and playas** get a faint sage tint beneath the lines.

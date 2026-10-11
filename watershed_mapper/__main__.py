@@ -86,7 +86,7 @@ def cmd_render(args: argparse.Namespace) -> None:
 
         edges = None
         with phase("adjacency cache check", v):
-            key = cache_key(args.data_dir, args.lake_threshold)
+            key = cache_key(args.data_dir)
             if not args.no_cache:
                 edges = load_edge_cache(args.data_dir, key)
         if edges is not None:
@@ -96,10 +96,8 @@ def cmd_render(args: argparse.Namespace) -> None:
             with phase("adjacency", v):
                 edges = build_adjacency(
                     catchments=catchments,
-                    waterbodies=waterbodies,
                     comid_to_idx=net["comid_to_idx"],
                     net=net,
-                    lake_threshold_km2=args.lake_threshold,
                 )
             if edges:
                 with phase("adjacency cache write", v):
@@ -238,15 +236,6 @@ def main() -> None:
             "Set to 0 to hide flowlines entirely."
         ),
     )
-    rend_p.add_argument(
-        "--lake-threshold", type=float, default=10.0, dest="lake_threshold",
-        metavar="KM2",
-        help=(
-            "Waterbody area (km²) above which cross-boundary pairs are "
-            "treated as opaque divides (default: 10.0)"
-        ),
-    )
-
     rend_p.add_argument(
         "--bbox",
         nargs=4,
