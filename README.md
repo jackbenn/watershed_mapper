@@ -32,8 +32,10 @@ pip install -e . --no-deps
 
 ### 1. Fetch data
 
-Download and cache NHDPlus flowlines, catchments, and waterbodies for a region.
-Data is written to GeoPackage files; subsequent runs skip the download.
+Download and cache NHDPlus flowlines, catchments, waterbodies, and water
+area polygons (sea, bays, wide rivers) for a region. Data is written to
+GeoPackage files; subsequent runs skip the download. Running `fetch` again on
+a directory from an older version adds only the missing `areas.gpkg`.
 
 ```bash
 watershed-mapper fetch (--huc HUC | --bbox LON_MIN LAT_MIN LON_MAX LAT_MAX) [--output DIR]
@@ -174,9 +176,11 @@ regions far from 96°W).
 
 ### Waterbodies
 
-NHDPlus waterbodies are drawn by type:
+NHDPlus waterbodies, and NHD area polygons for the sea, bays and wide rivers,
+are drawn by type:
 
-- **Lakes and reservoirs** are filled in water blue *over* the boundary lines.
+- **Lakes, reservoirs, sea, bays and wide rivers** are filled in water blue
+  *over* the boundary lines.
   Borders that run into a lake are kept whole, with their real river
   distance; the fill hides the part in the water.
 - **Glaciers** (`Ice Mass`) get a pale near-white fill *beneath* the lines,

@@ -9,6 +9,9 @@ Output files
 flowlines.gpkg    — NHDFlowline reaches with comid, tocomid, lengthkm
 catchments.gpkg   — NHDPlusCatchment polygons with featureid (= comid)
 waterbodies.gpkg  — NHDWaterbody polygons with ftype, fcode, areasqkm
+areas.gpkg        — NHDArea water polygons (sea, bays, wide rivers) with
+                    ftype, fcode, areasqkm; fetched separately, so running
+                    `fetch` again on an older directory adds just this file
 """
 
 from __future__ import annotations
@@ -52,15 +55,26 @@ def fetch_region(
     cat_path = os.path.join(output_dir, "catchments.gpkg")
     wb_path  = os.path.join(output_dir, "waterbodies.gpkg")
 
+    area_path = os.path.join(output_dir, "areas.gpkg")
+
+    geom = None
+    if huc is not None:
+        print(f"Looking up HUC-8 boundary for {huc!r} …", file=sys.stderr)
+        geom = _huc8_geometry(huc, pynhd)
+
+    if not os.path.exists(area_path):
+        print("Fetching NHDArea water polygons …", file=sys.stderr)
+        areas = _fetch_areas(pynhd, geom=geom, bbox=bbox)
+        areas.to_file(area_path, driver="GPKG")
+        print(f"Saved {len(areas)} area polygons → {area_path!r}", file=sys.stderr)
+
     cached = all(os.path.exists(p) for p in (fl_path, cat_path, wb_path))
     if cached:
         print(f"Cache found in {output_dir!r}; skipping download.", file=sys.stderr)
         return
 
-    # ── Resolve query geometry ────────────────────────────────────────────
+    # ── Fetch the main layers ─────────────────────────────────────────────
     if huc is not None:
-        print(f"Looking up HUC-8 boundary for {huc!r} …", file=sys.stderr)
-        geom = _huc8_geometry(huc, pynhd)
         print(f"Fetching NHDPlus data within HUC {huc!r} …", file=sys.stderr)
         flowlines, catchments, waterbodies = _fetch_by_geom(geom, pynhd)
     else:
@@ -127,6 +141,26 @@ def _fetch_by_bbox(bbox: tuple[float, float, float, float], pynhd) -> tuple:
     except Exception:
         wb = None
     return fl, cat, wb
+
+
+# NHDArea feature types drawn as open water. Other NHDArea types (dams,
+# locks, inundation areas, …) are not water surfaces and are left out.
+_AREA_FTYPES = ("SeaOcean", "BayInlet", "StreamRiver")
+
+
+def _fetch_areas(pynhd, geom=None, bbox=None) -> "gpd.GeoDataFrame":
+    """Fetch NHDArea polygons for the sea, bays and wide rivers."""
+    import geopandas as gpd
+
+    wd = pynhd.WaterData("nhdarea")
+    try:
+        gdf = wd.bygeom(geom) if geom is not None else wd.bybox(bbox)
+    except Exception as e:     # pynhd raises when the query matches nothing
+        print(f"  No NHDArea polygons fetched ({type(e).__name__}).", file=sys.stderr)
+        return _empty_waterbodies("EPSG:4326")
+    gdf = _normalise_waterbodies(gdf)
+    gdf = gdf[gdf["ftype"].isin(_AREA_FTYPES)].reset_index(drop=True)
+    return gpd.GeoDataFrame(gdf, geometry="geometry", crs=gdf.crs)
 
 
 # ── Topology enrichment via VAA ──────────────────────────────────────────────
@@ -240,6 +274,10 @@ def load_cached(output_dir: str) -> tuple:
     """
     Load GeoPackage files written by fetch_region().
     Returns (flowlines, catchments, waterbodies) as GeoDataFrames.
+
+    The waterbodies frame also includes the NHDArea polygons from areas.gpkg
+    (sea, bays, wide rivers) when that file exists; their ftype tells them
+    apart.
     """
     try:
         import geopandas as gpd
@@ -262,5 +300,19 @@ def load_cached(output_dir: str) -> tuple:
     flowlines   = gpd.read_file(fl_path)
     catchments  = gpd.read_file(cat_path)
     waterbodies = gpd.read_file(wb_path) if os.path.exists(wb_path) else gpd.GeoDataFrame()
+
+    area_path = os.path.join(output_dir, "areas.gpkg")
+    if os.path.exists(area_path):
+        import pandas as pd
+        areas = gpd.read_file(area_path)
+        if len(areas) > 0:
+            if len(waterbodies) == 0:
+                waterbodies = areas
+            else:
+                areas = areas.to_crs(waterbodies.crs) if areas.crs != waterbodies.crs else areas
+                waterbodies = gpd.GeoDataFrame(
+                    pd.concat([waterbodies, areas], ignore_index=True),
+                    geometry="geometry", crs=waterbodies.crs,
+                )
 
     return flowlines, catchments, waterbodies
