@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 28 · Schema: v1
+Prefix: WSHED · Next ID: 30 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -489,3 +489,109 @@ drawing: boundary-line Chaikin smoothing 28 s, flowlines 14 s, land union
 ### Acceptance criteria
 - [ ] Cached Columbia render time drops substantially (target: under 30 s)
 - [ ] Output is visually unchanged; any pixel differences are explained
+
+## [WSHED-28] Trace river distance through the national network
+
+- **Status:** idea
+- **Priority:** P2
+- **Size:** session
+- **Depends on:** none
+- **Tags:** algorithm, data
+- **Related:** WSHED-1, WSHED-2, WSHED-3, WSHED-29
+
+`_enrich_tocomid` sets `tocomid = 0` for any reach whose downstream neighbour
+was not downloaded, so a river leaving the fetch box becomes its own outlet.
+On `data/columbia` the box edge cuts 164 such trees, holding 31,802 of the
+network's reaches. Two tributaries that meet just outside the box therefore
+get `river_dist = inf` and a full-weight divide between them.
+
+The cached national VAA (`cache/nldplus_vaa.parquet`, 2.7M reaches) already
+has `hydroseq`/`dnhydroseq` and `lengthkm` for every reach in CONUS. Extend
+the network downstream through VAA alone, following `dnhydroseq` from each
+cut reach until it reaches a true terminal, so every reach in the box traces
+to its real outlet. The extra reaches are used only for distances, never
+drawn, and need no geometry download.
+
+Measured 2026-10-10: the 96 outlets inside the box are all NHDPlus terminals
+(`dnhydroseq = 0`); none come from missing downloads. Those are a separate
+question (see Notes).
+
+### Acceptance criteria
+- [ ] Every reach's outlet is an NHDPlus terminal, not the fetch-box edge
+- [ ] River distances between reaches whose LCA lies outside the box are
+  finite and use the real downstream path lengths
+- [ ] Cached adjacency is invalidated when this changes distances
+
+### Notes
+- 2026-10-15: Interior terminals are a separate issue. East of the Cascades
+  many are plausible real sinks; in the Puget lowland they look like
+  unmapped engineered connections. Example: two touching terminal trees
+  south of Lake Washington, 23977880 (30 km², ends ~480 m from the Green
+  River; fits Springbrook Creek / Black River pump station, unconfirmed) and
+  23977830 (9 km², an ArtificialPath ending ~700 m from Big Soos Creek; fits
+  Lake Meridian). NHDPlus non-network flowlines near both endpoints include
+  no Pipeline or Underground Conduit. Sink handling is WSHED-29.
+
+## [WSHED-29] Attach interior sinks to the network
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** algorithm, data
+- **Related:** WSHED-22, WSHED-28
+
+Reaches that NHDPlus marks terminal (`dnhydroseq = 0`) inside the map start
+their own watershed, so every border around them gets `river_dist = inf` and
+a full-weight ring. On `data/columbia` there are 96 such trees (969 reaches):
+71 east of the Cascade crest, 3 Puget Sound coastline networks, 8 on the
+south flank of Mount Adams (e.g. Gotchen Creek, Lost Creek), and ~14 small
+ones elsewhere, mostly in the Puget lowland.
+
+Many are not real sinks. In the Puget lowland they look like unmapped
+engineered connections: the two touching trees south of Lake Washington are
+23977880 (30 km², ends ~480 m from the Green River; fits Springbrook Creek /
+Black River pump station, unconfirmed) and 23977830 (9 km², ArtificialPath
+ending ~700 m from Big Soos Creek; fits Lake Meridian). Non-network NHDPlus
+flowlines near both endpoints contain no Pipeline or Underground Conduit.
+
+**Proposed approach (Jack's):** attach each interior sink's terminal reach to
+the nearest reach outside its tree, adding the straight-line gap to its
+length. Small sinks near a river then read as ordinary tributary divides,
+while a large basin keeps a visible outline, because catchments deep inside
+it are far from the sink. No classification is needed for that.
+
+**Experiment, 2026-10-15** (scratch copy of `data/columbia` with modified
+`tocomid`/`lengthkm`; nothing committed):
+- 91 sinks attached; gap median 1.18 km, 90th percentile 4.33 km, max 10.7 km.
+- Skipped: Coastline terminals, and terminals ending within 200 m of a
+  Coastline reach (they drain to the sea).
+- Cycles avoided by following attachment chains; a sink may attach to
+  another sink (23649466 → 24235258).
+- Lake Washington crop: the touching pair and a small ring to the east became
+  ordinary tributary-weight borders.
+- East crop (`--bbox -120.0 45.55 -119.3 45.95`): the 392 km² sink 24235258
+  (73 reaches, 5.1 km gap) kept a clearly visible, slightly lighter outline;
+  small nearby sinks faded.
+- Caveat: making ~900 infinite edges finite shifts the percentile-based auto
+  threshold, so the whole map lightens slightly.
+
+**Telling sink types apart.** Signals available:
+- Terminal reach `ftype`: `Coastline` (sea outlet — never attach),
+  `ArtificialPath` (ends in a waterbody, e.g. a lake with no mapped outlet),
+  `CanalDitch`, `StreamRiver`; `fcode` distinguishes intermittent/perennial.
+- `totdasqkm` (drainage area) from the cached VAA.
+- Gap distance to the nearest outside reach.
+- WBD HUC-12 `hutype` = `C` marks closed basins authoritatively. Not yet
+  verified that the field is available through the service `pynhd` uses.
+- NHDPlusV2 keeps its own sink records with a reason for each; unclear
+  whether `pynhd` can reach them.
+
+None of the Columbia sinks look like true large endorheic basins; the
+biggest eastern ones (100–1,400 km²) look like intermittent streams that die
+out before the Columbia. The region's large closed basins (Harney, Summer
+Lake, Lake Abert) lie outside this box.
+
+Suggested design: attach by default with the gap included; never attach
+sea outlets; keep basins flagged closed by WBD (or above a drainage-area
+cutoff if WBD is unavailable) as separate watersheds.
