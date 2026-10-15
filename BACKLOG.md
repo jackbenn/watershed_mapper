@@ -582,8 +582,9 @@ it are far from the sink. No classification is needed for that.
   `CanalDitch`, `StreamRiver`; `fcode` distinguishes intermittent/perennial.
 - `totdasqkm` (drainage area) from the cached VAA.
 - Gap distance to the nearest outside reach.
-- WBD HUC-12 `hutype` = `C` marks closed basins authoritatively. Not yet
-  verified that the field is available through the service `pynhd` uses.
+- WBD HUC-12 `hutype` = `C` marks closed basins authoritatively. Verified
+  2026-10-15 that `pynhd.WaterData("wbd12")` returns `hutype` (values seen
+  near Puget Sound: S, F, W, I) and `noncontributingareasqkm`.
 - NHDPlusV2 keeps its own sink records with a reason for each; unclear
   whether `pynhd` can reach them.
 
