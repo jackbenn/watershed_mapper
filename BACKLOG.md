@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 30 · Schema: v1
+Prefix: WSHED · Next ID: 31 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -596,3 +596,53 @@ Lake, Lake Abert) lie outside this box.
 Suggested design: attach by default with the gap included; never attach
 sea outlets; keep basins flagged closed by WBD (or above a drainage-area
 cutoff if WBD is unavailable) as separate watersheds.
+
+## [WSHED-30] Spike: distance between watersheds that drain to the sea
+
+- **Status:** question
+- **Priority:** P4
+- **Size:** session
+- **Depends on:** none
+- **Tags:** algorithm, exploration
+- **Related:** WSHED-28, WSHED-29
+
+How should river distance be measured between two adjacent watersheds that
+reach the sea separately? Current behaviour is acceptable for most purposes;
+this is to decide whether to change it.
+
+**Current behaviour (found 2026-10-16).** NHDPlus `Coastline` flowlines trace
+the shore and are chained with a flow direction to a terminal; rivers
+entering the sea join the chain. The LCA computation simply follows it:
+- Same chain: distance = each river to its mouth + shoreline between the
+  mouths. The Green, Cedar, Puyallup, Nisqually and Miller Creek share one
+  2,513-reach tree whose chain ends at Eld Inlet (just outside the Columbia
+  box). Shoreline distance can far exceed the distance across water: rivers
+  on opposite sides of an inlet are measured all the way round it.
+- Different chains: `inf`. Chico and Curley Creeks (Kitsap) drain to a
+  separate 378-reach chain, so their borders with east-side rivers are
+  full weight.
+
+On `data/columbia`, 3.3% of edges (3.9% of border length) are `inf`, mostly
+from the box edge (WSHED-28) and sinks (WSHED-29); sea-outlet pairs are a
+small share today. After WSHED-28, nearly all remaining `inf` borders will
+be between separately sea-draining watersheds, including Puget Sound vs the
+Columbia (Pacific at Astoria), so this becomes more visible.
+
+**Options to evaluate:**
+1. **Keep the shoreline chains, but make shoreline distance cheaper** (Jack's
+   suggestion). Shoreline length is scale-dependent: for a coast of fractal
+   dimension D, length L measured at resolution ε relates to span R roughly
+   as L ≈ ε (R/ε)^D, so an effective span R ≈ ε (L/ε)^(1/D) discounts
+   convoluted shoreline. D ≈ 1.2–1.3 is typical for rugged coasts; ε would be
+   the NHD mapping resolution. Separate chains would still be `inf` unless
+   joined (see 2 or 3).
+2. **One shared sea endpoint**: distance = sum of each river's length to the
+   sea. Simple; under-weights short creeks on opposite sides of a narrow
+   ridge that drain to different seas.
+3. **Sea endpoint plus the gap between mouths**: option 2 plus straight-line
+   (or over-water) distance between the two mouths. Independent of how
+   NHDPlus routes the coastline chains.
+
+Output: a recommendation, with comparison renders of Puget Sound (e.g.
+`--bbox -122.65 47.30 -122.0 47.75`), and a follow-up implementation item.
+Easiest to evaluate after WSHED-28, though not blocked by it.
