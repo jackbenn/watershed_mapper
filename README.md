@@ -15,16 +15,52 @@ maximum weight, making them the dominant visible feature.
 
 ---
 
-## Installation
+## Getting started
 
-Requires Python 3.10+. Dependencies include numpy, matplotlib, geopandas,
-shapely, pyproj, and pynhd.
+### Setup
+
+Requires Python 3.10+; if `python3 --version` is older, name a newer
+interpreter (`python3.12`) in its place. Dependencies include numpy,
+matplotlib, geopandas, shapely, pyproj, and pynhd; `pip` installs them all from
+`pyproject.toml`.
 
 ```bash
-pip install geopandas shapely pyproj
-pip install pynhd --no-deps
-pip install -e . --no-deps
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
 ```
+
+A conda env works the same way: the development one is `py312`, with the
+package installed editable as above.
+
+### Run
+
+Fetch a small region, then render it:
+
+```bash
+watershed-mapper fetch --bbox -121.9 46.8 -121.7 46.9 --output data/rainier/
+watershed-mapper render data/rainier/ --output rainier.png -v
+```
+
+The fetch takes a minute or two, the render about a second; open `rainier.png`
+to see Mount Rainier's glaciers with the divides between their valleys. A box
+this small clips the river network at its edges, so many borders there show at
+full weight. Every option is under [Usage](#usage).
+
+### Test
+
+There are no tests yet (WSHED-32 in `BACKLOG.md`).
+
+### Not in this repo
+
+- **The data.** `fetch` downloads NHDPlus from USGS web services through
+  `pynhd`, so it needs the network. It writes GeoPackages to the `--output`
+  directory (`data/` by default), and `render` caches the adjacency graph there
+  as `adjacency.pkl`. Both are ignored by git.
+- **pynhd's download cache.** The first `fetch` creates `cache/` in the
+  current directory, about 0.5 GB even for a small region, as it downloads the
+  national NHDPlus value-added attribute table. Later fetches reuse it. It is
+  ignored by git; delete it to free the space.
 
 ---
 
