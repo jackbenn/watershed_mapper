@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 31 · Schema: v1
+Prefix: WSHED · Next ID: 34 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -646,3 +646,61 @@ Columbia (Pacific at Astoria), so this becomes more visible.
 Output: a recommendation, with comparison renders of Puget Sound (e.g.
 `--bbox -122.65 47.30 -122.0 47.75`), and a follow-up implementation item.
 Easiest to evaluate after WSHED-28, though not blocked by it.
+
+## [WSHED-31] Remove files left from the raster pipeline
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** cleanup
+
+`terrain.txt`, `sample.txt` and `sample.png` are inputs and output of the
+raster pipeline dropped in August (see the archive); nothing in the code reads
+them now. `terrain.txt` also has an uncommitted local change. Found by repo-docs
+(2026-10-31). `SPEC.md` still specifies that pipeline (`watershed-mapper
+generate`, `render INPUT.txt`, terrain files), so decide whether it goes too,
+is archived, or is rewritten for the vector tool; check `STORIES.md` likewise.
+
+### Acceptance criteria
+- [ ] The three files are gone and nothing refers to them
+- [ ] `SPEC.md` no longer describes commands the tool does not have
+
+## [WSHED-32] No tests
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** test
+
+There are no tests. The pure parts are the obvious start and need no network
+or data: river distance and the LCA table on a small hand-built network
+(`build_lca_table`, `river_distance`, including the infinite distance between
+watersheds), the line-width mapping in both modes (`_line_widths`,
+`_auto_params`), Chaikin smoothing, and the adjacency cache key changing when
+the data does (`cache_key`). Add `pytest` as a dev dependency in
+`pyproject.toml`. Found by repo-docs (2026-10-31).
+
+### Acceptance criteria
+- [ ] `pytest` runs offline and covers river distance, line widths and the cache key
+- [ ] The README's `### Test` gives the command
+
+## [WSHED-33] Keep rendered PNGs in an ignored directory
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** cli, output
+
+Renders pile up beside the code (`temp*.png`, `cincinnati.png`), and
+`render` writes `map.png` there by default, which is also the README's
+committed example image, so every default render modifies a tracked file. Give
+renders a directory of their own that is ignored (`renders/`, say), make it the
+default for `--output`, and move the README's example image somewhere that
+default does not overwrite. Raised by Jack during repo-docs (2026-10-31).
+
+### Acceptance criteria
+- [ ] A default `render` writes into an ignored directory and changes no tracked file
+- [ ] The README example image is not overwritten by a default render

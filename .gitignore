@@ -2,3 +2,13 @@
 __pycache__/
 *.pyc
 adjacency.pkl
+
+# Fetched data, pynhd download cache, local env, scratch renders
+data/
+cache/
+.venv/
+temp*.png
+
+# Claude Code: personal, never committed
+**/.claude/settings.local.json
+**/CLAUDE.local.md
