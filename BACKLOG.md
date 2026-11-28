@@ -305,12 +305,13 @@ would save some work on sparse maps.
 
 ## [WSHED-21] Scale-aware automatic line-width defaults
 
-- **Status:** question
+- **Status:** done
 - **Priority:** P2
 - **Size:** session
 - **Depends on:** none
 - **Tags:** rendering, algorithm
 - **Related:** WSHED-14, WSHED-22
+- **Commits:** 25fe430
 
 Default renders are far too busy, with most visible borders at roughly the
 same heaviness. Find automatic defaults that give a readable map whatever the
@@ -342,6 +343,22 @@ question.
 
 Output: a recommended default (and a new or revised implementation item), with
 comparison renders on at least the small HUC and Columbia.
+
+### Notes
+- 2026-11-28: Resolved, with Jack choosing from comparison renders of
+  `data/columbia/ --bbox -123.1129 47 -120 48` at `--threshold-pct` 80 and 60.
+  The real problem was saturation: `max_width × (1 − e^−x)` with half width
+  at the midpoint percentile (~11 km on Columbia) put everything above
+  ~50 km at 2.5–3 pt, so the Columbia–Puget divide (~3,000 km) looked like
+  any other. Linear mode was pinned to the same two points, hence nearly
+  identical. Chosen: width linear in log distance from the threshold (0) to
+  the 99.9th-percentile distance (full width; the maximum looked the same,
+  and a code comment flags it for review on larger-scale maps), raised to
+  exponent 1.5 (`--width-exponent`, 1 kept as the option for more fine
+  texture); lines fade to 20% opacity as they thin; default threshold 60.
+  `--linear` dropped. No implementation item was needed: done directly.
+  Candidates 1–3 above (ink budget, rank-based widths, scaling `max_width`)
+  were not tried.
 
 ## [WSHED-22] Line weight from stream order at the confluence
 
@@ -453,15 +470,20 @@ drawn, as a pale fill *under* the boundary lines.
 
 ## [WSHED-26] `--line-threshold` help text names the wrong default
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** unknown
 - **Size:** quick
 - **Depends on:** none
 - **Tags:** cli, docs, bug
+- **Commits:** 25fe430
 
 The help for `--line-threshold` says the default is the 25th percentile; the
 actual default comes from `--threshold-pct`, which defaults to 50. The project
 memory notes the same stale "25th percentile".
+
+### Notes
+- 2026-11-28: Fixed in passing while replacing the width options for
+  WSHED-21: the help now says it overrides `--threshold-pct`.
 
 ## [WSHED-27] Faster drawing: whole-line collections, drop the land union
 
