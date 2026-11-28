@@ -252,6 +252,34 @@ def _split_waterbodies(waterbodies: "gpd.GeoDataFrame") -> tuple:
     return waterbodies[~ice & ~marsh], waterbodies[ice], waterbodies[marsh]
 
 
+def fetch_box(catchments: "gpd.GeoDataFrame") -> tuple[float, float, float, float]:
+    """
+    The WGS-84 box the data was fetched with, recovered from the catchments.
+
+    A bbox fetch keeps every catchment that touches the box, whole, so each
+    one reaches at least to the box: the west edge is the least eastern
+    extent of any catchment, and so on. Exact on the data tried (Columbia,
+    Cincinnati), slightly inside the true box for a very small one. For a
+    HUC fetch it is a box around the HUC.
+    """
+    b = catchments.to_crs("EPSG:4326").bounds
+    return (float(b["maxx"].min()), float(b["maxy"].min()),
+            float(b["minx"].max()), float(b["miny"].max()))
+
+
+def _box_in_crs(bbox: tuple[float, float, float, float], crs: str):
+    """A WGS-84 box as a densified polygon in crs (its edges curve)."""
+    import pyproj
+    import shapely
+    from shapely.geometry import box
+
+    tr = pyproj.Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+    rect = shapely.segmentize(box(*bbox), max(bbox[2] - bbox[0], bbox[3] - bbox[1]) / 64)
+    return shapely.transform(
+        rect, lambda xy: np.column_stack(tr.transform(xy[:, 0], xy[:, 1]))
+    )
+
+
 # ── Cropping to a view ────────────────────────────────────────────────────────
 
 def view_extent(
@@ -387,6 +415,7 @@ def vrender(
     if crs is None:
         crs = auto_crs(lonlat_bounds(catchments))
     src_crs = catchments.crs or "EPSG:4326"
+    data_box = _box_in_crs(fetch_box(catchments), crs)
     catchments  = _project_geodataframe(catchments.copy(), crs)
     if waterbodies is not None and len(waterbodies) > 0:
         waterbodies = _project_geodataframe(waterbodies.copy(), crs)
@@ -434,16 +463,22 @@ def vrender(
     fig.patch.set_facecolor(bg_color)
 
     # ── Background: catchment union (land area) ───────────────────────────
+    land = None
     try:
         land = unary_union(catchments["geometry"].values)
         if not land.is_empty:
-            import matplotlib.patches as mpatches
-            from matplotlib.patches import PathPatch
-            from matplotlib.path import Path
             _draw_shapely(ax, land, facecolor=bg_color, edgecolor="none", zorder=0)
     except Exception:
-        pass
+        land = None
     lap("land union")
+
+    # Water and flowlines are fetched whole, so they run past the data. Clip
+    # them to the land plus the fetch box; the box keeps open water such as
+    # Puget Sound that lies between catchments.
+    from matplotlib.patches import PathPatch
+    region = data_box if land is None or land.is_empty else land.union(data_box)
+    clip = PathPatch(_shapely_path(region), transform=ax.transData)
+    lap("clip region")
 
     # ── Glacier and marsh tints (beneath the boundary lines) ──────────────
     open_water = None
@@ -452,7 +487,8 @@ def vrender(
         for layer, color in ((marsh, marsh_color), (ice, ice_color)):
             for geom in layer["geometry"]:
                 if geom is not None and not geom.is_empty:
-                    _draw_shapely(ax, geom, facecolor=color, edgecolor="none", zorder=0.5)
+                    _draw_shapely(ax, geom, facecolor=color, edgecolor="none", zorder=0.5,
+                                  clip_path=clip)
     lap("ice and marsh")
 
     # ── Boundary lines (drawn first so water covers them) ─────────────────
@@ -493,6 +529,7 @@ def vrender(
             fl_lc = LineCollection(
                 fl_segs, linewidths=flowline_width, colors=water_color, zorder=2
             )
+            fl_lc.set_clip_path(clip)
             ax.add_collection(fl_lc)
     lap("flowlines")
 
@@ -500,7 +537,8 @@ def vrender(
     if open_water is not None and len(open_water) > 0:
         for geom in open_water["geometry"]:
             if geom is not None and not geom.is_empty:
-                _draw_shapely(ax, geom, facecolor=water_color, edgecolor="none", zorder=3)
+                _draw_shapely(ax, geom, facecolor=water_color, edgecolor="none", zorder=3,
+                              clip_path=clip)
     lap("open water")
 
     # ── Set axis limits from the view extent or catchment bounds ─────────
@@ -518,40 +556,38 @@ def vrender(
 
 # ── Shapely → matplotlib patch ────────────────────────────────────────────────
 
-def _draw_shapely(ax, geom, **kwargs) -> None:
-    """Draw a Shapely Polygon or MultiPolygon as a matplotlib patch."""
-    from shapely.geometry import Polygon, MultiPolygon
-    import matplotlib.patches as mpatches
+def _polygons(geom) -> list:
+    """The polygons in a Polygon, MultiPolygon or GeometryCollection."""
+    if geom.geom_type == "Polygon":
+        return [geom]
+    if geom.geom_type in ("MultiPolygon", "GeometryCollection"):
+        return [p for g in geom.geoms for p in _polygons(g)]
+    return []
+
+
+def _shapely_path(geom) -> "Path":
+    """One matplotlib Path for all of a geometry's polygons, holes included."""
     from matplotlib.path import Path
 
-    def _polygon_to_path(poly: "Polygon") -> Path:
-        verts = []
-        codes = []
-        # Exterior ring
-        ext = list(poly.exterior.coords)
-        verts += ext
-        codes += [Path.MOVETO] + [Path.LINETO] * (len(ext) - 2) + [Path.CLOSEPOLY]
-        # Interior rings (holes)
-        for interior in poly.interiors:
-            ring = list(interior.coords)
-            verts += ring
-            codes += [Path.MOVETO] + [Path.LINETO] * (len(ring) - 2) + [Path.CLOSEPOLY]
-        return Path(verts, codes)
+    verts: list = []
+    codes: list = []
+    for poly in _polygons(geom):
+        for ring in (poly.exterior, *poly.interiors):
+            pts = list(ring.coords)
+            verts += pts
+            codes += [Path.MOVETO] + [Path.LINETO] * (len(pts) - 2) + [Path.CLOSEPOLY]
+    return Path(verts, codes)
 
-    geom_type = geom.geom_type
-    polys = []
-    if geom_type == "Polygon":
-        polys = [geom]
-    elif geom_type == "MultiPolygon":
-        polys = list(geom.geoms)
-    elif geom_type == "GeometryCollection":
-        from shapely.geometry import Polygon as P
-        polys = [g for g in geom.geoms if isinstance(g, (P, type(geom)))]
 
-    for poly in polys:
+def _draw_shapely(ax, geom, clip_path=None, **kwargs) -> None:
+    """Draw a Shapely Polygon or MultiPolygon as a matplotlib patch."""
+    import matplotlib.patches as mpatches
+
+    for poly in _polygons(geom):
         try:
-            path = _polygon_to_path(poly)
-            patch = mpatches.PathPatch(path, **kwargs)
+            patch = mpatches.PathPatch(_shapely_path(poly), **kwargs)
+            if clip_path is not None:
+                patch.set_clip_path(clip_path)
             ax.add_patch(patch)
         except Exception:
             pass

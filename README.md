@@ -272,3 +272,8 @@ are drawn by type:
 - **Glaciers** (`Ice Mass`) get a pale near-white fill *beneath* the lines,
   so the divides between glacier-fed valleys still show.
 - **Marshes and playas** get a faint sage tint beneath the lines.
+
+Water polygons and flowlines come whole from NHDPlus, so many run past the
+fetched region. They are clipped to the land plus the fetch box, which
+`render` recovers from the catchments (each catchment touches the box). Open
+water inside the box, such as Puget Sound between catchments, is kept.
