@@ -14,78 +14,74 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection
+import matplotlib.colors as mcolors
 
 
-# ── Line-width mapping (copied from raster render.py) ────────────────────────
+# ── Line-width mapping ─────────────────────────────────────────────────────────
+
+DEFAULT_THRESHOLD_PCT = 60.0
+DEFAULT_WIDTH_EXPONENT = 1.5
+
+# The distance that gets full width. A high percentile rather than the
+# maximum, so one extreme border does not set the scale for the whole map.
+# Chosen on the Columbia box (WSHED-21), where 99.9 and the maximum looked
+# alike; worth reviewing for larger-scale maps, where the very longest
+# distances (across whole river systems or along the coast) may dominate.
+TOP_PCT = 99.9
+
+# Lines fade as they thin: opacity FADE_FLOOR at zero width, rising to 1 at
+# full width, so fine divides read as texture behind the main ones.
+FADE_FLOOR = 0.2
+FADE_EXPONENT = 0.7
+
 
 def _line_widths(
     distances: np.ndarray,
     threshold: float,
-    half_param: float,
+    top: float,
     max_width: float,
-    log_scale: bool = True,
+    exponent: float = DEFAULT_WIDTH_EXPONENT,
 ) -> np.ndarray:
     """
-    Map an array of river distances to line widths using an exponential curve.
+    Map river distances to line widths, evenly in log distance.
 
-        width(d) = 0                          if d < threshold
-                 = max_width × (1 − exp(−x))  otherwise
+        f(d)     = clip(ln(d / threshold) / ln(top / threshold), 0, 1)
+        width(d) = 0                      if d < threshold
+                 = max_width × f(d)^exponent  otherwise
 
-    Log mode (log_scale=True):
-        x = ln(d / threshold) / half_param × ln2
-    Linear mode (log_scale=False):
-        x = (d − threshold) / half_param × ln2
-
-    In both modes half_param is the distance (or log-ratio) at which width
-    reaches 50% of max_width. np.inf distances always evaluate to max_width.
+    Width rises from 0 at the threshold to max_width at top, so the range of
+    widths spans the range of distances instead of saturating early: a main
+    divide is visibly heavier than a tributary one. exponent > 1 thins the
+    low end. np.inf distances get max_width.
     """
     widths = np.zeros_like(distances, dtype=np.float64)
     mask = (distances >= threshold) & (distances > 0)
-    if log_scale:
-        x = np.log(distances[mask] / threshold) / half_param * np.log(2.0)
-    else:
-        x = (distances[mask] - threshold) / half_param * np.log(2.0)
-    widths[mask] = max_width * (1.0 - np.exp(-x))
+    span = np.log(top / threshold) if top > threshold else 1.0
+    f = np.clip(np.log(distances[mask] / threshold) / span, 0.0, 1.0)
+    widths[mask] = max_width * f ** exponent
     return widths
+
+
+def _line_alphas(widths: np.ndarray, max_width: float) -> np.ndarray:
+    """Opacity for each line width: thin lines are fainter."""
+    w = np.clip(np.asarray(widths, dtype=np.float64) / max_width, 0.0, 1.0)
+    return FADE_FLOOR + (1.0 - FADE_FLOOR) * w ** FADE_EXPONENT
 
 
 def _auto_params(
     distances: np.ndarray,
-    threshold_pct: float = 50.0,
-    log_scale: bool = True,
+    threshold_pct: float = DEFAULT_THRESHOLD_PCT,
 ) -> tuple[float, float]:
     """
-    Choose threshold and half_param automatically.
-
-    threshold  = threshold_pct percentile of finite distances.
-    half_param = log or linear distance at which width reaches 50% of max,
-                 set to the geometric (log) or arithmetic midpoint of the
-                 visible distance range.
+    (threshold, top): the threshold_pct and TOP_PCT percentiles of the finite
+    distances, the distances at zero and full width.
     """
-    finite = distances[np.isfinite(distances)]
+    finite = distances[np.isfinite(distances) & (distances > 0)]
     if len(finite) == 0:
-        return 0.0, 1.0
-
+        return 1.0, 2.0
     threshold = float(np.percentile(finite, threshold_pct))
-    if threshold <= 0:
-        threshold = float(np.percentile(finite[finite > 0], threshold_pct)) if (finite > 0).any() else 1.0
-
-    mid_pct = threshold_pct + (100.0 - threshold_pct) / 2.0
-    p_mid   = float(np.percentile(finite, mid_pct))
-
-    if log_scale:
-        if p_mid <= threshold:
-            half_param = 1.0
-        else:
-            half_param = np.log(p_mid / threshold)
-            if half_param <= 0:
-                half_param = 1.0
-    else:
-        half_param = p_mid - threshold
-        if half_param <= 0:
-            half_param = 1.0
-
-    return threshold, half_param
+    top = float(np.percentile(finite, TOP_PCT))
+    return threshold, top
 
 
 # ── Chaikin corner-cutting (copied from raster render.py) ────────────────────
@@ -351,11 +347,10 @@ def vrender(
     flowlines: "gpd.GeoDataFrame | None" = None,
     width_px: int = 1600,
     height_px: int = 1200,
-    threshold_pct: float = 50.0,
+    threshold_pct: float = DEFAULT_THRESHOLD_PCT,
     threshold: float | None = None,
-    log_half: float | None = None,
     max_width: float = 3.0,
-    log_scale: bool = True,
+    width_exponent: float = DEFAULT_WIDTH_EXPONENT,
     flowline_width: float = 0.4,
     crs: str | None = None,
     smoothing: int = 2,
@@ -380,12 +375,11 @@ def vrender(
     output_path    : destination PNG path
     width_px / height_px : output image size in pixels
     threshold_pct  : percentile of border distances below which lines are
-                     invisible (default 50 — only the more-divided half shows).
-                     Higher = sparser, heavier-looking map.
+                     invisible (default 60). Higher = sparser map.
     threshold      : override threshold_pct with an absolute distance (km)
-    log_half       : override auto log_half (ln(p_mid/threshold))
     max_width      : maximum line width in points
-    log_scale      : use log-space distance mapping (default True); False = linear
+    width_exponent : shape of the width curve (default 1.5); 1 keeps more
+                     of the fine divides, higher keeps only the main ones
     flowline_width : flowline stroke width in points (0 = hidden)
     crs            : target projection for rendering (anything pyproj accepts);
                      default is auto_crs() centred on the catchments
@@ -427,14 +421,10 @@ def vrender(
     # ── Compute line widths ───────────────────────────────────────────────
     dists = np.array([e.river_dist for e in adj_edges], dtype=np.float64)
 
-    if threshold is None or log_half is None:
-        auto_thr, auto_hp = _auto_params(dists, threshold_pct, log_scale)
-        if threshold is None:
-            threshold = auto_thr
-        if log_half is None:
-            log_half = auto_hp
-
-    widths = _line_widths(dists, threshold, log_half, max_width, log_scale)
+    auto_thr, top = _auto_params(dists, threshold_pct)
+    if threshold is None:
+        threshold = auto_thr
+    widths = _line_widths(dists, threshold, top, max_width, width_exponent)
     lap("widths")
 
     # ── Project visible edge geometries (in the original catchment CRS) ───
@@ -508,8 +498,11 @@ def vrender(
             all_widths.extend(seg_ws)
 
     if all_segs:
+        rgb = mcolors.to_rgb(line_color)
+        alphas = _line_alphas(all_widths, max_width)
         lc = LineCollection(
-            all_segs, linewidths=all_widths, colors=line_color, zorder=1
+            all_segs, linewidths=all_widths, zorder=1,
+            colors=np.column_stack([np.tile(rgb, (len(alphas), 1)), alphas]),
         )
         ax.add_collection(lc)
     lap("boundary lines")

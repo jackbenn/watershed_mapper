@@ -114,10 +114,10 @@ watershed-mapper render DATA_DIR [OPTIONS]
 | `--output FILE` | `map.png` | Output PNG path |
 | `--width PX` | `1600` | Image width in pixels |
 | `--height PX` | `1200` | Image height in pixels |
-| `--threshold-pct PCT` | `50` | Percentile of river distances below which borders are invisible. Higher = sparser, heavier-looking map; lower = more borders, finer detail |
+| `--threshold-pct PCT` | `60` | Percentile of river distances below which borders are invisible. Higher = sparser map; lower = more faint borders, finer detail |
 | `--line-threshold T` | auto | Override threshold with an absolute river distance in km |
 | `--line-max-width W` | `3.0` | Maximum border line width in points |
-| `--linear` | off | Use linear distance mapping instead of log-space. Log-space (default) spreads the gradient evenly over a right-skewed distance distribution |
+| `--width-exponent E` | `1.5` | Shape of the width curve (see [Line width mapping](#line-width-mapping)). `1` keeps more of the fine divides as faint texture; higher keeps only the main ones |
 | `--flowline-width W` | `0.4` | Stroke width for river flowlines in points; set to `0` to hide them |
 | `--smoothing N` | `2` | Chaikin corner-cutting iterations applied to boundary lines (0 = off) |
 | `--bbox W S E N` | — | Render only this WGS-84 box (same form as `fetch --bbox`). Line-width defaults are recomputed from the edges in view, so a crop shows finer structure rather than magnifying the full map |
@@ -138,14 +138,14 @@ watershed-mapper render data/ --output map.png
 watershed-mapper render data/columbia/ -v
 watershed-mapper render data/columbia/ --bbox -122.2 46.7 -121.3 47.2 --output rainier.png
 
-# Show only major watershed divides
-watershed-mapper render data/ --threshold-pct 75
+# Show only the larger divides
+watershed-mapper render data/ --threshold-pct 80
+
+# Keep more fine divides as faint texture
+watershed-mapper render data/ --width-exponent 1
 
 # Hide flowlines, show more borders
-watershed-mapper render data/ --flowline-width 0 --threshold-pct 30
-
-# Linear scaling (simpler, may saturate faster)
-watershed-mapper render data/ --linear
+watershed-mapper render data/ --flowline-width 0 --threshold-pct 40
 ```
 
 ---
@@ -225,30 +225,23 @@ query).
 Each shared boundary between adjacent catchments is drawn with width:
 
 ```
+f(d)     = clip(ln(d / threshold) / ln(top / threshold), 0, 1)
 width(d) = 0                          if d < threshold
-         = max_width × (1 − exp(−x))  otherwise
+         = max_width × f(d)^exponent  otherwise
 ```
 
-In log mode (default):
+`threshold` is the `--threshold-pct` percentile of the finite river
+distances in view, and `top` the 99.9th percentile. Width rises evenly in log
+distance from nothing at the threshold to full width at `top`, so equal
+steps in width are equal *ratios* of distance, and the widths span the whole
+range: on the Columbia box the Cascade divide between Puget Sound and the
+Columbia (about 3,000 km) is clearly heavier than a divide between two
+tributaries (tens of km). `--width-exponent` (default 1.5) thins the low end;
+`1` is straight in log distance.
 
-```
-x = ln(d / threshold) / log_half × ln2
-```
-
-In linear mode (`--linear`):
-
-```
-x = (d − threshold) / scale × ln2
-```
-
-The log mode works in log-distance space, so equal visual steps correspond to
-equal *ratios* of distance. This spreads the gradient evenly over the
-right-skewed distribution of river distances (many short, few very long).
-
-`threshold` and the half-max parameter are set automatically: `threshold` is
-the `--threshold-pct` percentile of finite river distances; the half-max point
-is placed at the geometric (log) or arithmetic (linear) midpoint of the visible
-range.
+Lines also fade as they thin, from 20% opacity at the thinnest to solid at
+full width, so a low threshold adds fine divides as texture without
+crowding the main ones.
 
 ### Projection
 

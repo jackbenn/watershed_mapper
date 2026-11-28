@@ -142,7 +142,7 @@ def cmd_render(args: argparse.Namespace) -> None:
                 threshold_pct=args.threshold_pct,
                 threshold=args.line_threshold,
                 max_width=args.line_max_width,
-                log_scale=not args.linear,
+                width_exponent=args.width_exponent,
                 flowline_width=args.flowline_width,
                 smoothing=args.smoothing,
                 crs=crs,
@@ -255,16 +255,16 @@ def main() -> None:
         metavar="T",
         help=(
             "River distance (km) below which lines are invisible. "
-            "Default: 25th percentile of finite river distances."
+            "Overrides --threshold-pct."
         ),
     )
     rend_p.add_argument(
-        "--threshold-pct", type=float, default=50.0, dest="threshold_pct",
+        "--threshold-pct", type=float, default=60.0, dest="threshold_pct",
         metavar="PCT",
         help=(
-            "Percentile of river distances below which lines are invisible (default: 50). "
-            "Higher = sparser, heavier-looking map (e.g. 75 shows only major divides). "
-            "Lower = more lines, finer detail (e.g. 25 shows most boundaries)."
+            "Percentile of river distances below which lines are invisible (default: 60). "
+            "Higher = sparser map (e.g. 80 shows only the larger divides). "
+            "Lower = more faint lines, finer detail."
         ),
     )
     rend_p.add_argument(
@@ -277,11 +277,11 @@ def main() -> None:
         help="Chaikin smoothing iterations (0 = off, default: 2)",
     )
     rend_p.add_argument(
-        "--linear", action="store_true", default=False,
+        "--width-exponent", type=float, default=1.5, dest="width_exponent",
+        metavar="E",
         help=(
-            "Use linear distance mapping instead of log-space (default). "
-            "Log-space spreads the gradient evenly across a right-skewed "
-            "distance distribution; linear is simpler but may saturate quickly."
+            "Shape of the line-width curve (default: 1.5). 1 keeps more of "
+            "the fine divides as faint texture; higher keeps only the main ones."
         ),
     )
     rend_p.add_argument(
