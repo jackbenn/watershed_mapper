@@ -88,52 +88,14 @@ def _lca(u: int, v: int, anc: np.ndarray, tree_hop_depth: np.ndarray, LOG: int) 
 
 # ── Network construction ──────────────────────────────────────────────────────
 
-def build_network(flowlines: "gpd.GeoDataFrame") -> dict:
-    """
-    Build the reach tree from NHDPlus flowline topology.
-
-    Parameters
-    ----------
-    flowlines : GeoDataFrame with columns comid, tocomid, lengthkm
-
-    Returns
-    -------
-    dict with keys:
-        comid_to_idx  : dict[int, int] — comid → integer index
-        idx_to_comid  : np.ndarray     — index → comid
-        parent        : np.ndarray int32 — parent index, -1 for outlets
-        dist_to_outlet: np.ndarray float64 — cumulative km to outlet
-        watershed     : np.ndarray int32  — outlet index for each reach
-        tree_hop_depth: np.ndarray int32  — hops from reach to outlet
-        anc           : np.ndarray int32, shape (LOG, n) — LCA table
-        LOG           : int
-    """
-    # ── Index mapping ─────────────────────────────────────────────────────
-    comids = flowlines["comid"].to_numpy(dtype=np.int64)
-    n = len(comids)
-
-    comid_to_idx: dict[int, int] = {int(c): i for i, c in enumerate(comids)}
-    idx_to_comid = comids.astype(np.int64)
-
-    # ── Parent array ──────────────────────────────────────────────────────
-    tocomids = flowlines["tocomid"].to_numpy(dtype=np.int64)
-    parent = np.full(n, -1, dtype=np.int32)
-
-    for i, tc in enumerate(tocomids):
-        tc = int(tc)
-        if tc != 0 and tc in comid_to_idx:
-            parent[i] = comid_to_idx[tc]
-        # tc == 0 or tc not in network → terminal outlet → parent stays -1
-
-    # ── Children list (reverse edges) ────────────────────────────────────
+def _traverse(parent: np.ndarray, lengths: np.ndarray) -> tuple:
+    """BFS from the outlets: (dist_to_outlet, watershed, tree_hop_depth)."""
+    n = len(parent)
     children: list[list[int]] = [[] for _ in range(n)]
     for i in range(n):
         p = parent[i]
         if p >= 0:
             children[p].append(i)
-
-    # ── BFS from outlets ─────────────────────────────────────────────────
-    lengths = flowlines["lengthkm"].to_numpy(dtype=np.float64)
 
     dist_to_outlet = np.full(n, np.inf, dtype=np.float64)
     watershed      = np.full(n, -1,     dtype=np.int32)
@@ -155,6 +117,190 @@ def build_network(flowlines: "gpd.GeoDataFrame") -> dict:
             tree_hop_depth[ch] = tree_hop_depth[j] + 1
             queue.append(ch)
 
+    return dist_to_outlet, watershed, tree_hop_depth
+
+
+SINK_COLUMNS = ("terminal", "ftype")
+COAST_TOLERANCE_M = 200.0
+MAX_GAP_KM = 50.0
+
+
+def find_sink_attachments(
+    flowlines: "gpd.GeoDataFrame",
+    parent: np.ndarray,
+    watershed: np.ndarray,
+) -> dict:
+    """
+    Choose where each interior sink drains to (WSHED-29).
+
+    An interior sink is an outlet that NHDPlus marks terminal (no downstream
+    reach at all), as opposed to a river cut off at the fetch-box edge. Each
+    is attached to the nearest reach outside its own tree, measured from the
+    downstream end of its terminal reach; the straight-line gap is added to
+    the terminal reach's length.
+
+    Coastline terminals (the ends of NHDPlus's shoreline chains) are never
+    attached. A terminal ending within COAST_TOLERANCE_M of a Coastline reach
+    is a stream that reaches the sea but that NHDPlus did not route into the
+    chain; it is joined to the nearest Coastline reach, as NHDPlus does for
+    other rivers, so it is measured along the shore like its neighbours.
+
+    Sinks are attached shortest gap first, and each must attach outside the
+    group of trees already joined to it, so no cycle can form. A sink may
+    attach to another sink, which then attaches onward.
+
+    Returns dict with keys:
+        attached : list of (sink_idx, target_idx, gap_km), including the
+                   coastal joins
+        coastal  : int — of those, streams joined to a shoreline chain
+        sea      : int — Coastline terminals left alone
+        no_target: int — sinks with no reach within MAX_GAP_KM
+    """
+    import heapq
+    from shapely import STRtree, get_point
+
+    geoms = flowlines.geometry.to_crs("EPSG:5070").to_numpy()
+    terminal = flowlines["terminal"].to_numpy().astype(bool)
+    ftype = flowlines["ftype"].fillna("").to_numpy().astype(str)
+
+    coastal = np.flatnonzero(ftype == "Coastline")
+    coast_tree = STRtree(geoms[coastal]) if len(coastal) else None
+    tree = STRtree(geoms)
+
+    def _outlet_point(g):
+        last = g.geoms[-1] if g.geom_type.startswith("Multi") else g
+        return get_point(last, -1)
+
+    # Union-find over outlet indices: which trees are already joined.
+    group = {}
+    attached: list[tuple[int, int, float]] = []
+
+    sinks: list[int] = []
+    ends: dict[int, object] = {}
+    n_sea = 0
+    n_coastal = 0
+    for i in np.flatnonzero((parent == -1) & terminal):
+        i = int(i)
+        if ftype[i] == "Coastline":
+            n_sea += 1
+            continue
+        pt = _outlet_point(geoms[i])
+        if coast_tree is not None:
+            near = coastal[coast_tree.query(pt, predicate="dwithin", distance=COAST_TOLERANCE_M)]
+            near = [int(c) for c in near if int(watershed[c]) != i]
+            if near:
+                d = [pt.distance(geoms[c]) for c in near]
+                k = int(np.argmin(d))
+                # A Coastline tree never attaches onward, so no cycle can form.
+                group[i] = int(watershed[near[k]])
+                attached.append((i, near[k], d[k] / 1000.0))
+                n_coastal += 1
+                continue
+        sinks.append(i)
+        ends[i] = pt
+
+    def _find(x: int) -> int:
+        while group.get(x, x) != x:
+            group[x] = group.get(group[x], group[x])
+            x = group[x]
+        return x
+
+    def _nearest_outside(i: int):
+        """(gap_km, target) for the nearest reach not in sink i's group."""
+        own = _find(i)
+        r = 1000.0
+        while r <= MAX_GAP_KM * 1000.0:
+            cand = tree.query(ends[i], predicate="dwithin", distance=r)
+            cand = [int(c) for c in cand if _find(int(watershed[c])) != own]
+            if cand:
+                d = [ends[i].distance(geoms[c]) for c in cand]
+                k = int(np.argmin(d))
+                return d[k] / 1000.0, cand[k]
+            r *= 2
+        return None
+
+    heap = []
+    for i in sinks:
+        hit = _nearest_outside(i)
+        if hit is not None:
+            heap.append((hit[0], i, hit[1]))
+    heapq.heapify(heap)
+    n_no_target = len(sinks) - len(heap)
+
+    while heap:
+        gap, i, j = heapq.heappop(heap)
+        if _find(int(watershed[j])) == _find(i):
+            # Target joined this sink's group since it was chosen; look again.
+            hit = _nearest_outside(i)
+            if hit is None:
+                n_no_target += 1
+            else:
+                heapq.heappush(heap, (hit[0], i, hit[1]))
+            continue
+        group[_find(i)] = _find(int(watershed[j]))
+        attached.append((i, j, gap))
+
+    return {
+        "attached": attached, "coastal": n_coastal,
+        "sea": n_sea, "no_target": n_no_target,
+    }
+
+
+def build_network(flowlines: "gpd.GeoDataFrame", attach_sinks: bool = True) -> dict:
+    """
+    Build the reach tree from NHDPlus flowline topology.
+
+    Parameters
+    ----------
+    flowlines    : GeoDataFrame with columns comid, tocomid, lengthkm, and
+                   (for sink attachment) terminal, ftype
+    attach_sinks : join interior sinks to the nearest outside reach (see
+                   find_sink_attachments). Skipped, with sinks reported as
+                   None, if the flowlines lack the sink columns.
+
+    Returns
+    -------
+    dict with keys:
+        comid_to_idx  : dict[int, int] — comid → integer index
+        idx_to_comid  : np.ndarray     — index → comid
+        parent        : np.ndarray int32 — parent index, -1 for outlets
+        dist_to_outlet: np.ndarray float64 — cumulative km to outlet
+        watershed     : np.ndarray int32  — outlet index for each reach
+        tree_hop_depth: np.ndarray int32  — hops from reach to outlet
+        anc           : np.ndarray int32, shape (LOG, n) — LCA table
+        LOG           : int
+        sinks         : dict from find_sink_attachments, or None if not run
+    """
+    # ── Index mapping ─────────────────────────────────────────────────────
+    comids = flowlines["comid"].to_numpy(dtype=np.int64)
+    n = len(comids)
+
+    comid_to_idx: dict[int, int] = {int(c): i for i, c in enumerate(comids)}
+    idx_to_comid = comids.astype(np.int64)
+
+    # ── Parent array ──────────────────────────────────────────────────────
+    tocomids = flowlines["tocomid"].to_numpy(dtype=np.int64)
+    parent = np.full(n, -1, dtype=np.int32)
+
+    for i, tc in enumerate(tocomids):
+        tc = int(tc)
+        if tc != 0 and tc in comid_to_idx:
+            parent[i] = comid_to_idx[tc]
+        # tc == 0 or tc not in network → terminal outlet → parent stays -1
+
+    lengths = flowlines["lengthkm"].to_numpy(dtype=np.float64).copy()
+    dist_to_outlet, watershed, tree_hop_depth = _traverse(parent, lengths)
+
+    # ── Interior sinks ────────────────────────────────────────────────────
+    sinks = None
+    if attach_sinks and all(c in flowlines.columns for c in SINK_COLUMNS):
+        sinks = find_sink_attachments(flowlines, parent, watershed)
+        if sinks["attached"]:
+            for i, j, gap in sinks["attached"]:
+                parent[i] = j
+                lengths[i] += gap
+            dist_to_outlet, watershed, tree_hop_depth = _traverse(parent, lengths)
+
     # ── LCA table ─────────────────────────────────────────────────────────
     anc, LOG = build_lca_table(parent, tree_hop_depth)
 
@@ -167,6 +313,7 @@ def build_network(flowlines: "gpd.GeoDataFrame") -> dict:
         "tree_hop_depth": tree_hop_depth,
         "anc":            anc,
         "LOG":            LOG,
+        "sinks":          sinks,
     }
 
 

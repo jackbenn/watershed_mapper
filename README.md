@@ -76,8 +76,10 @@ There are no tests yet (WSHED-32 in `BACKLOG.md`).
 
 Download and cache NHDPlus flowlines, catchments, waterbodies, and water
 area polygons (sea, bays, wide rivers) for a region. Data is written to
-GeoPackage files; subsequent runs skip the download. Running `fetch` again on
-a directory from an older version adds only the missing `areas.gpkg`.
+GeoPackage files; subsequent runs skip the download. Running the same `fetch`
+again on a directory from an older version adds only what is missing: the
+`areas.gpkg` file, and the sink attributes in `flowlines.gpkg` (taken from
+the cached VAA, so no new download).
 
 ```bash
 watershed-mapper fetch (--huc HUC | --bbox LON_MIN LAT_MIN LON_MAX LAT_MAX) [--output DIR]
@@ -120,6 +122,7 @@ watershed-mapper render DATA_DIR [OPTIONS]
 | `--smoothing N` | `2` | Chaikin corner-cutting iterations applied to boundary lines (0 = off) |
 | `--bbox W S E N` | — | Render only this WGS-84 box (same form as `fetch --bbox`). Line-width defaults are recomputed from the edges in view, so a crop shows finer structure rather than magnifying the full map |
 | `--crs CRS` | auto | Rendering projection, as an EPSG code or PROJ string. Default: Albers Equal Area centred on the data (or the `--bbox` view), so north is up |
+| `--no-attach-sinks` | off | Draw interior sinks as separate watersheds, ringed at full weight, instead of joining each to the nearest outside reach (see [Interior sinks](#interior-sinks)) |
 | `--no-cache` | off | Rebuild the adjacency graph even when a valid cache exists |
 | `--verbose`, `-v` | off | Print per-phase timing and the data bounds to stderr. The bounds line is in the form `--bbox` takes, so it can be copied and tweaked |
 
@@ -172,6 +175,29 @@ you would travel going downstream from A to the confluence, then back upstream
 to B.
 
 Catchments in different watersheds have `river_distance = ∞`.
+
+### Interior sinks
+
+Some reaches have no downstream reach in NHDPlus at all: streams that die
+out in dry country, lakes with no mapped outlet, and engineered connections
+NHDPlus leaves out (pump stations, culverts). Left alone, each would start
+its own watershed and get a full-weight ring. So `render` attaches each one
+to the nearest reach outside its own tree, measured from the end of its last
+reach, and adds that straight-line gap to the distance. A small sink near a
+river then reads as an ordinary tributary, while a large basin keeps a
+visible outline, because catchments deep inside it are far from the sink.
+
+Sinks are attached shortest gap first, never into a group of trees already
+joined to them, so no loop can form; a sink may drain into another sink.
+The ends of NHDPlus's shoreline chains (`Coastline` reaches) are never
+attached. A stream that ends within 200 m of a `Coastline` reach but was not
+routed into it, as happens on some Puget Sound islands, is joined to that
+reach, so it is measured along the shore like its neighbours. Rivers cut off
+at the edge of the fetch box are not sinks and are left alone (WSHED-28). `-v` lists every attachment with its gap, and
+`--no-attach-sinks` turns this off.
+
+Making these borders finite shifts the percentile-based threshold, so a map
+with many sinks lightens slightly overall.
 
 LCA is computed with binary lifting (O(n log n) preprocessing, O(log n) per
 query).

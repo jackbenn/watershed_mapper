@@ -59,7 +59,9 @@ def cmd_fetch(args: argparse.Namespace) -> None:
 def cmd_render(args: argparse.Namespace) -> None:
     from .fetch import load_cached
     from .network import build_network, print_stats
-    from .adjacency import build_adjacency, cache_key, load_edge_cache, save_edge_cache
+    from .adjacency import (
+        build_adjacency, cache_key, load_edge_cache, save_edge_cache, recompute_distances,
+    )
     from .render import vrender, view_extent, crop_to_extent, auto_crs, lonlat_bounds
 
     from .verbose import phase, print_bounds
@@ -81,8 +83,9 @@ def cmd_render(args: argparse.Namespace) -> None:
 
         print("Building reach network …", file=sys.stderr)
         with phase("network", v):
-            net = build_network(flowlines)
+            net = build_network(flowlines, attach_sinks=not args.no_attach_sinks)
         print_stats(net)
+        _report_sinks(net, args)
 
         edges = None
         with phase("adjacency cache check", v):
@@ -91,6 +94,8 @@ def cmd_render(args: argparse.Namespace) -> None:
                 edges = load_edge_cache(args.data_dir, key)
         if edges is not None:
             print(f"Using cached adjacency ({len(edges)} edges).", file=sys.stderr)
+            with phase("river distances", v):
+                recompute_distances(edges, net)
         else:
             print("Building adjacency …", file=sys.stderr)
             with phase("adjacency", v):
@@ -140,6 +145,35 @@ def cmd_render(args: argparse.Namespace) -> None:
                 extent=extent,
                 verbose=v,
             )
+
+
+def _report_sinks(net: dict, args: argparse.Namespace) -> None:
+    import numpy as np
+
+    if args.no_attach_sinks:
+        return
+    sinks = net["sinks"]
+    if sinks is None:
+        print(
+            "Warning: flowlines.gpkg has no sink attributes, so interior sinks "
+            "are drawn as separate watersheds. Run `watershed-mapper fetch` "
+            "on this directory again to add them.",
+            file=sys.stderr,
+        )
+        return
+    gaps = np.array([g for _, _, g in sinks["attached"]])
+    msg = f"Sinks: {len(gaps)} attached"
+    if len(gaps):
+        msg += f" (gap median {np.median(gaps):.2f} km, max {gaps.max():.2f} km)"
+    msg += f", {sinks['coastal']} of them streams joined to the shoreline"
+    msg += f"; {sinks['sea']} shoreline chain ends left alone"
+    if sinks["no_target"]:
+        msg += f", {sinks['no_target']} with nothing within reach"
+    print(msg, file=sys.stderr)
+    if args.verbose:
+        ids = net["idx_to_comid"]
+        for i, j, g in sorted(sinks["attached"], key=lambda t: -t[2]):
+            print(f"  [sink] {ids[i]} → {ids[j]}  gap {g:.2f} km", file=sys.stderr)
 
 
 def main() -> None:
@@ -252,6 +286,14 @@ def main() -> None:
             "Rendering projection: an EPSG code (e.g. EPSG:5070) or PROJ string. "
             "Default: Albers Equal Area centred on the data or --bbox view, "
             "so north is up"
+        ),
+    )
+    rend_p.add_argument(
+        "--no-attach-sinks", action="store_true", default=False, dest="no_attach_sinks",
+        help=(
+            "Draw interior sinks (reaches NHDPlus marks terminal, away from "
+            "the sea) as separate watersheds, instead of joining each to the "
+            "nearest reach outside it with the straight-line gap added"
         ),
     )
     rend_p.add_argument(

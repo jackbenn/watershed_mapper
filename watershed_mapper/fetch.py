@@ -6,7 +6,10 @@ without re-downloading.
 
 Output files
 ------------
-flowlines.gpkg    — NHDFlowline reaches with comid, tocomid, lengthkm
+flowlines.gpkg    — NHDFlowline reaches with comid, tocomid, lengthkm, plus
+                    terminal, ftype and totdasqkm from the NHDPlus VAA (used
+                    to find interior sinks); running `fetch` again on an
+                    older directory adds these columns from the cached VAA
 catchments.gpkg   — NHDPlusCatchment polygons with featureid (= comid)
 waterbodies.gpkg  — NHDWaterbody polygons with ftype, fcode, areasqkm
 areas.gpkg        — NHDArea water polygons (sea, bays, wide rivers) with
@@ -71,6 +74,7 @@ def fetch_region(
     cached = all(os.path.exists(p) for p in (fl_path, cat_path, wb_path))
     if cached:
         print(f"Cache found in {output_dir!r}; skipping download.", file=sys.stderr)
+        _upgrade_flowlines(fl_path, pynhd)
         return
 
     # ── Fetch the main layers ─────────────────────────────────────────────
@@ -89,10 +93,12 @@ def fetch_region(
     else:
         waterbodies = _empty_waterbodies(flowlines.crs)
 
-    # ── Enrich tocomid from NHDPlus VAA (WFS omits topology) ─────────────
+    # ── Enrich from NHDPlus VAA (WFS omits topology) ─────────────────────
+    vaa = pynhd.nhdplus_vaa()
     if flowlines["tocomid"].eq(0).all():
         print("Enriching topology from NHDPlus VAA …", file=sys.stderr)
-        flowlines = _enrich_tocomid(flowlines, pynhd)
+        flowlines = _enrich_tocomid(flowlines, vaa)
+    flowlines = _add_sink_attrs(flowlines, vaa)
 
     # ── Write GeoPackages ─────────────────────────────────────────────────
     flowlines.to_file(fl_path,   driver="GPKG")
@@ -165,7 +171,7 @@ def _fetch_areas(pynhd, geom=None, bbox=None) -> "gpd.GeoDataFrame":
 
 # ── Topology enrichment via VAA ──────────────────────────────────────────────
 
-def _enrich_tocomid(flowlines: "gpd.GeoDataFrame", pynhd) -> "gpd.GeoDataFrame":
+def _enrich_tocomid(flowlines: "gpd.GeoDataFrame", vaa) -> "gpd.GeoDataFrame":
     """
     The WFS nhdflowline_network layer does not include tocomid.
     Reconstruct it from NHDPlus Value-Added Attributes via hydroseq/dnhydroseq.
@@ -175,8 +181,6 @@ def _enrich_tocomid(flowlines: "gpd.GeoDataFrame", pynhd) -> "gpd.GeoDataFrame":
     dnhydroseq → tocomid.  Reaches whose downstream reach is outside the
     local network get tocomid=0 (treated as outlets).
     """
-    vaa = pynhd.nhdplus_vaa()
-
     our_comids = set(flowlines["comid"].astype(int))
     local = vaa[vaa["comid"].isin(our_comids)][["comid", "hydroseq", "dnhydroseq"]].copy()
 
@@ -191,6 +195,44 @@ def _enrich_tocomid(flowlines: "gpd.GeoDataFrame", pynhd) -> "gpd.GeoDataFrame":
     n_connected = int((flowlines["tocomid"] != 0).sum())
     print(f"  tocomid: {n_connected}/{len(flowlines)} reaches have a downstream neighbour", file=sys.stderr)
     return flowlines
+
+
+SINK_COLUMNS = ("terminal", "ftype", "totdasqkm")
+
+
+def _add_sink_attrs(flowlines: "gpd.GeoDataFrame", vaa) -> "gpd.GeoDataFrame":
+    """
+    Add the VAA columns that tell interior sinks apart from rivers cut off at
+    the fetch-box edge (both have tocomid = 0):
+
+    terminal  — 1 if NHDPlus has no downstream reach at all (dnhydroseq = 0)
+    ftype     — reach type; 'Coastline' terminals drain to the sea
+    totdasqkm — total upstream drainage area
+    """
+    local = vaa[vaa["comid"].isin(set(flowlines["comid"].astype(int)))]
+    local = local.drop_duplicates("comid").set_index("comid")
+    comid = flowlines["comid"].astype(int)
+    flowlines = flowlines.copy()
+    flowlines["terminal"]  = comid.map(local["dnhydroseq"].eq(0).astype(int)).fillna(0).astype(int)
+    flowlines["ftype"]     = comid.map(local["ftype"]).fillna("").astype(str)
+    flowlines["totdasqkm"] = comid.map(local["totdasqkm"]).astype(float)
+    return flowlines
+
+
+def _upgrade_flowlines(fl_path: str, pynhd) -> None:
+    """Add the sink columns to a flowlines.gpkg written by an older version."""
+    import geopandas as gpd
+
+    flowlines = gpd.read_file(fl_path)
+    if all(c in flowlines.columns for c in SINK_COLUMNS):
+        return
+    print("Adding sink attributes to flowlines.gpkg from NHDPlus VAA …", file=sys.stderr)
+    flowlines = _add_sink_attrs(flowlines, pynhd.nhdplus_vaa())
+    tmp = fl_path + ".tmp.gpkg"
+    flowlines.to_file(tmp, driver="GPKG")
+    os.replace(tmp, fl_path)
+    n = int(((flowlines["terminal"] == 1) & (flowlines["tocomid"] == 0)).sum())
+    print(f"  {n} NHDPlus terminals among {len(flowlines)} reaches", file=sys.stderr)
 
 
 # ── Column normalisation ──────────────────────────────────────────────────────

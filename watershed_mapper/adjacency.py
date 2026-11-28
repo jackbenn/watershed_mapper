@@ -116,6 +116,20 @@ def build_adjacency(
     return edges
 
 
+def recompute_distances(edges: list[AdjEdge], net: dict) -> None:
+    """
+    Set each edge's river_dist from net, in place.
+
+    The cache stores edges keyed on the source files only, so distances that
+    depend on render options (sink attachment) must be refreshed on load.
+    """
+    from .network import river_distance
+
+    c2i = net["comid_to_idx"]
+    for e in edges:
+        e.river_dist = river_distance(c2i[e.comid_a], c2i[e.comid_b], net)
+
+
 # ── Convenience: distance array for rendering ─────────────────────────────────
 
 def distances_array(edges: list[AdjEdge]) -> np.ndarray:
