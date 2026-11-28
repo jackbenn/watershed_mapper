@@ -57,7 +57,7 @@ def cmd_fetch(args: argparse.Namespace) -> None:
 
 
 def cmd_render(args: argparse.Namespace) -> None:
-    from .fetch import load_cached
+    from .fetch import load_cached, load_downstream
     from .network import build_network, print_stats
     from .adjacency import (
         build_adjacency, cache_key, load_edge_cache, save_edge_cache, recompute_distances,
@@ -73,6 +73,7 @@ def cmd_render(args: argparse.Namespace) -> None:
         print("Loading cached data …", file=sys.stderr)
         with phase("load", v):
             flowlines, catchments, waterbodies = load_cached(args.data_dir)
+            downstream = load_downstream(args.data_dir)
         data_bounds = lonlat_bounds(catchments)
         if v:
             print_bounds("data", data_bounds)
@@ -83,8 +84,11 @@ def cmd_render(args: argparse.Namespace) -> None:
 
         print("Building reach network …", file=sys.stderr)
         with phase("network", v):
-            net = build_network(flowlines, attach_sinks=not args.no_attach_sinks)
+            net = build_network(
+                flowlines, attach_sinks=not args.no_attach_sinks, downstream=downstream,
+            )
         print_stats(net)
+        _report_downstream(net, downstream)
         _report_sinks(net, args)
 
         edges = None
@@ -145,6 +149,24 @@ def cmd_render(args: argparse.Namespace) -> None:
                 extent=extent,
                 verbose=v,
             )
+
+
+def _report_downstream(net: dict, downstream) -> None:
+    if downstream is None:
+        print(
+            "Warning: no downstream.csv, so rivers leaving the fetch box are "
+            "drawn as separate watersheds. Run `watershed-mapper fetch` on "
+            "this directory again to add it.",
+            file=sys.stderr,
+        )
+        return
+    n_beyond = len(net["parent"]) - net["n_drawn"]
+    n_cut = int(downstream["lengthkm"].isna().sum())
+    print(
+        f"Downstream: {n_cut} rivers leaving the box traced through "
+        f"{n_beyond} reaches beyond it",
+        file=sys.stderr,
+    )
 
 
 def _report_sinks(net: dict, args: argparse.Namespace) -> None:

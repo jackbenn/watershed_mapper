@@ -8,13 +8,19 @@ Output files
 ------------
 flowlines.gpkg    — NHDFlowline reaches with comid, tocomid, lengthkm, plus
                     terminal, ftype and totdasqkm from the NHDPlus VAA (used
-                    to find interior sinks); running `fetch` again on an
-                    older directory adds these columns from the cached VAA
+                    to find interior sinks)
 catchments.gpkg   — NHDPlusCatchment polygons with featureid (= comid)
 waterbodies.gpkg  — NHDWaterbody polygons with ftype, fcode, areasqkm
+downstream.csv    — where rivers leaving the box go: rows of comid, tocomid,
+                    lengthkm tracing each cut-off reach through the VAA to
+                    its NHDPlus terminal, with no geometry (lengthkm is blank
+                    for the reaches inside the box, which flowlines.gpkg has)
 areas.gpkg        — NHDArea water polygons (sea, bays, wide rivers) with
-                    ftype, fcode, areasqkm; fetched separately, so running
-                    `fetch` again on an older directory adds just this file
+                    ftype, fcode, areasqkm
+
+Running `fetch` again on an older directory adds whatever is missing: areas.gpkg,
+downstream.csv, and the sink columns in flowlines.gpkg (the last two from
+the cached VAA, with no new download).
 """
 
 from __future__ import annotations
@@ -75,6 +81,7 @@ def fetch_region(
     if cached:
         print(f"Cache found in {output_dir!r}; skipping download.", file=sys.stderr)
         _upgrade_flowlines(fl_path, pynhd)
+        _upgrade_downstream(output_dir, pynhd)
         return
 
     # ── Fetch the main layers ─────────────────────────────────────────────
@@ -101,6 +108,7 @@ def fetch_region(
     flowlines = _add_sink_attrs(flowlines, vaa)
 
     # ── Write GeoPackages ─────────────────────────────────────────────────
+    _write_downstream(output_dir, _downstream_reaches(flowlines, vaa))
     flowlines.to_file(fl_path,   driver="GPKG")
     catchments.to_file(cat_path, driver="GPKG")
     waterbodies.to_file(wb_path, driver="GPKG")
@@ -233,6 +241,82 @@ def _upgrade_flowlines(fl_path: str, pynhd) -> None:
     os.replace(tmp, fl_path)
     n = int(((flowlines["terminal"] == 1) & (flowlines["tocomid"] == 0)).sum())
     print(f"  {n} NHDPlus terminals among {len(flowlines)} reaches", file=sys.stderr)
+
+
+DOWNSTREAM_FILENAME = "downstream.csv"
+
+
+def _downstream_reaches(flowlines: "gpd.GeoDataFrame", vaa) -> "pd.DataFrame":
+    """
+    Trace each reach whose downstream neighbour was not downloaded (tocomid
+    = 0 but not an NHDPlus terminal) through the VAA until it reaches a
+    terminal or comes back into the box (a shoreline chain can leave and
+    re-enter it).
+
+    Returns rows (comid, tocomid, lengthkm): one per cut reach, giving its
+    real tocomid (lengthkm blank: flowlines.gpkg has it), and one per reach
+    outside the box on the way, with its length. A terminal has tocomid 0.
+    """
+    import pandas as pd
+
+    have = set(flowlines["comid"].astype(int))
+    hs_to_comid = dict(zip(vaa["hydroseq"].astype(int), vaa["comid"].astype(int)))
+    dn = dict(zip(vaa["comid"].astype(int), vaa["dnhydroseq"].astype(int)))
+    length = dict(zip(vaa["comid"].astype(int), vaa["lengthkm"].astype(float)))
+
+    def _next(c: int) -> int:
+        return hs_to_comid.get(dn.get(c, 0), 0)
+
+    rows: dict[int, tuple[int, float]] = {}
+    cut = flowlines.loc[flowlines["tocomid"] == 0, "comid"].astype(int)
+    for c in cut:
+        x = _next(c)
+        if x == 0:
+            continue            # a real terminal (or nothing downstream in the VAA)
+        rows[c] = (x, float("nan"))
+        while x != 0 and x not in have and x not in rows:
+            nxt = _next(x)
+            rows[x] = (nxt, length.get(x, 0.0))
+            x = nxt
+
+    return pd.DataFrame(
+        [(c, t, l) for c, (t, l) in rows.items()],
+        columns=["comid", "tocomid", "lengthkm"],
+    )
+
+
+def _write_downstream(output_dir: str, df: "pd.DataFrame") -> None:
+    path = os.path.join(output_dir, DOWNSTREAM_FILENAME)
+    tmp = path + ".tmp"
+    df.to_csv(tmp, index=False)
+    os.replace(tmp, path)
+    n_cut = int(df["lengthkm"].isna().sum())
+    print(
+        f"  {n_cut} reaches leaving the box traced through "
+        f"{len(df) - n_cut} reaches beyond it → {path!r}",
+        file=sys.stderr,
+    )
+
+
+def _upgrade_downstream(output_dir: str, pynhd) -> None:
+    """Write downstream.csv for a data directory from an older version."""
+    import geopandas as gpd
+
+    if os.path.exists(os.path.join(output_dir, DOWNSTREAM_FILENAME)):
+        return
+    print("Tracing rivers that leave the box through NHDPlus VAA …", file=sys.stderr)
+    flowlines = gpd.read_file(os.path.join(output_dir, "flowlines.gpkg"), ignore_geometry=True)
+    _write_downstream(output_dir, _downstream_reaches(flowlines, pynhd.nhdplus_vaa()))
+
+
+def load_downstream(output_dir: str) -> "Optional[pd.DataFrame]":
+    """downstream.csv as a DataFrame, or None if this directory predates it."""
+    import pandas as pd
+
+    path = os.path.join(output_dir, DOWNSTREAM_FILENAME)
+    if not os.path.exists(path):
+        return None
+    return pd.read_csv(path, dtype={"comid": "int64", "tocomid": "int64", "lengthkm": "float64"})
 
 
 # ── Column normalisation ──────────────────────────────────────────────────────

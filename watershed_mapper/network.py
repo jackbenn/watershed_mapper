@@ -246,7 +246,11 @@ def find_sink_attachments(
     }
 
 
-def build_network(flowlines: "gpd.GeoDataFrame", attach_sinks: bool = True) -> dict:
+def build_network(
+    flowlines: "gpd.GeoDataFrame",
+    attach_sinks: bool = True,
+    downstream: "Optional[pd.DataFrame]" = None,
+) -> dict:
     """
     Build the reach tree from NHDPlus flowline topology.
 
@@ -257,6 +261,10 @@ def build_network(flowlines: "gpd.GeoDataFrame", attach_sinks: bool = True) -> d
     attach_sinks : join interior sinks to the nearest outside reach (see
                    find_sink_attachments). Skipped, with sinks reported as
                    None, if the flowlines lack the sink columns.
+    downstream   : rows (comid, tocomid, lengthkm) from downstream.csv that
+                   continue rivers leaving the box to their real terminals
+                   (WSHED-28). Reaches it adds come after the flowlines in
+                   index order, have no geometry and are never drawn.
 
     Returns
     -------
@@ -270,16 +278,32 @@ def build_network(flowlines: "gpd.GeoDataFrame", attach_sinks: bool = True) -> d
         anc           : np.ndarray int32, shape (LOG, n) — LCA table
         LOG           : int
         sinks         : dict from find_sink_attachments, or None if not run
+        n_drawn       : int — reaches 0..n_drawn-1 are the flowlines; the
+                        rest come from downstream
     """
     # ── Index mapping ─────────────────────────────────────────────────────
     comids = flowlines["comid"].to_numpy(dtype=np.int64)
-    n = len(comids)
+    tocomids = flowlines["tocomid"].to_numpy(dtype=np.int64).copy()
+    lengths = flowlines["lengthkm"].to_numpy(dtype=np.float64).copy()
+    n_drawn = len(comids)
 
     comid_to_idx: dict[int, int] = {int(c): i for i, c in enumerate(comids)}
+
+    if downstream is not None and len(downstream):
+        inside = downstream["comid"].isin(comid_to_idx).to_numpy()
+        for c, t in zip(downstream["comid"][inside], downstream["tocomid"][inside]):
+            tocomids[comid_to_idx[int(c)]] = int(t)
+        beyond = downstream[~inside]
+        comids = np.concatenate([comids, beyond["comid"].to_numpy(dtype=np.int64)])
+        tocomids = np.concatenate([tocomids, beyond["tocomid"].to_numpy(dtype=np.int64)])
+        lengths = np.concatenate([lengths, beyond["lengthkm"].to_numpy(dtype=np.float64)])
+        for k, c in enumerate(beyond["comid"]):
+            comid_to_idx[int(c)] = n_drawn + k
+
+    n = len(comids)
     idx_to_comid = comids.astype(np.int64)
 
     # ── Parent array ──────────────────────────────────────────────────────
-    tocomids = flowlines["tocomid"].to_numpy(dtype=np.int64)
     parent = np.full(n, -1, dtype=np.int32)
 
     for i, tc in enumerate(tocomids):
@@ -288,13 +312,13 @@ def build_network(flowlines: "gpd.GeoDataFrame", attach_sinks: bool = True) -> d
             parent[i] = comid_to_idx[tc]
         # tc == 0 or tc not in network → terminal outlet → parent stays -1
 
-    lengths = flowlines["lengthkm"].to_numpy(dtype=np.float64).copy()
     dist_to_outlet, watershed, tree_hop_depth = _traverse(parent, lengths)
 
     # ── Interior sinks ────────────────────────────────────────────────────
     sinks = None
     if attach_sinks and all(c in flowlines.columns for c in SINK_COLUMNS):
-        sinks = find_sink_attachments(flowlines, parent, watershed)
+        # Only drawn reaches have geometry, so only they can be sinks or targets.
+        sinks = find_sink_attachments(flowlines, parent[:n_drawn], watershed[:n_drawn])
         if sinks["attached"]:
             for i, j, gap in sinks["attached"]:
                 parent[i] = j
@@ -314,6 +338,7 @@ def build_network(flowlines: "gpd.GeoDataFrame", attach_sinks: bool = True) -> d
         "anc":            anc,
         "LOG":            LOG,
         "sinks":          sinks,
+        "n_drawn":        n_drawn,
     }
 
 
@@ -339,13 +364,13 @@ def print_stats(net: dict) -> None:
     """Print basic network statistics to stderr."""
     import sys
 
-    n = len(net["parent"])
-    n_outlets = int((net["parent"] == -1).sum())
+    n = net.get("n_drawn", len(net["parent"]))
+    n_outlets = len(set(net["watershed"][:n].tolist()))
     finite_depths = net["tree_hop_depth"][net["tree_hop_depth"] >= 0]
     max_depth = int(finite_depths.max()) if len(finite_depths) > 0 else 0
 
     print(
-        f"Network: {n} reaches, {n_outlets} outlets, "
+        f"Network: {n} reaches, {n_outlets} outlets reached from them, "
         f"max hop-depth {max_depth}, LOG={net['LOG']}",
         file=sys.stderr,
     )

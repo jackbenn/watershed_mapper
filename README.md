@@ -49,9 +49,8 @@ watershed-mapper render data/rainier/ --output rainier.png -v
 ```
 
 The fetch takes a minute or two, the render about a second; open `rainier.png`
-to see Mount Rainier's glaciers with the divides between their valleys. A box
-this small clips the river network at its edges, so many borders there show at
-full weight. Every option is under [Usage](#usage).
+to see Mount Rainier's glaciers with the divides between their valleys. Every
+option is under [Usage](#usage).
 
 ### Test
 
@@ -61,8 +60,9 @@ There are no tests yet (WSHED-32 in `BACKLOG.md`).
 
 - **The data.** `fetch` downloads NHDPlus from USGS web services through
   `pynhd`, so it needs the network. It writes GeoPackages to the `--output`
-  directory (`data/` by default), and `render` caches the adjacency graph there
-  as `adjacency.pkl`. Both are ignored by git.
+  directory (`data/` by default), with `downstream.csv` beside them, and
+  `render` caches the adjacency graph there as `adjacency.pkl`. All are
+  ignored by git. `render` needs nothing outside that directory.
 - **pynhd's download cache.** The first `fetch` creates `cache/` in the
   current directory, about 0.5 GB even for a small region, as it downloads the
   national NHDPlus value-added attribute table. Later fetches reuse it. It is
@@ -78,8 +78,8 @@ Download and cache NHDPlus flowlines, catchments, waterbodies, and water
 area polygons (sea, bays, wide rivers) for a region. Data is written to
 GeoPackage files; subsequent runs skip the download. Running the same `fetch`
 again on a directory from an older version adds only what is missing: the
-`areas.gpkg` file, and the sink attributes in `flowlines.gpkg` (taken from
-the cached VAA, so no new download).
+`areas.gpkg` file, `downstream.csv`, and the sink attributes in
+`flowlines.gpkg` (the last two from the cached VAA, so no new download).
 
 ```bash
 watershed-mapper fetch (--huc HUC | --bbox LON_MIN LAT_MIN LON_MAX LAT_MAX) [--output DIR]
@@ -176,6 +176,23 @@ to B.
 
 Catchments in different watersheds have `river_distance = ∞`.
 
+### Rivers leaving the box
+
+A river that flows out of the fetched region does not end there. `fetch`
+follows each one downstream through the national NHDPlus attribute table
+(the VAA) to its real NHDPlus terminal and saves the reaches on the way, with
+their lengths but no geometry, in `downstream.csv`. `render` adds them to the
+network, so two tributaries that meet outside the box get their true river
+distance rather than a full-weight divide. They are used only for distance
+and never drawn.
+
+NHDPlus chains the shoreline into flowlines too, so rivers that reach the
+sea separately are usually joined along the coast: on the Columbia box,
+nearly every river traces to one Pacific shoreline terminal, and the
+Cascade divide between Puget Sound and the Columbia measures 2,000–3,000 km.
+Real separate terminals, such as an island's own shoreline chain, stay at
+`∞`.
+
 ### Interior sinks
 
 Some reaches have no downstream reach in NHDPlus at all: streams that die
@@ -193,7 +210,8 @@ The ends of NHDPlus's shoreline chains (`Coastline` reaches) are never
 attached. A stream that ends within 200 m of a `Coastline` reach but was not
 routed into it, as happens on some Puget Sound islands, is joined to that
 reach, so it is measured along the shore like its neighbours. Rivers cut off
-at the edge of the fetch box are not sinks and are left alone (WSHED-28). `-v` lists every attachment with its gap, and
+at the edge of the fetch box are not sinks: they are traced to where they
+really go (see [Rivers leaving the box](#rivers-leaving-the-box)). `-v` lists every attachment with its gap, and
 `--no-attach-sinks` turns this off.
 
 Making these borders finite shifts the percentile-based threshold, so a map
