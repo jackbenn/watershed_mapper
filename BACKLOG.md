@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 36 · Schema: v1
+Prefix: WSHED · Next ID: 37 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -492,12 +492,13 @@ drawing: boundary-line Chaikin smoothing 28 s, flowlines 14 s, land union
 
 ## [WSHED-28] Trace river distance through the national network
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** P2
 - **Size:** session
 - **Depends on:** none
 - **Tags:** algorithm, data
 - **Related:** WSHED-1, WSHED-2, WSHED-3, WSHED-29
+- **Commits:** 180dfba
 
 `_enrich_tocomid` sets `tocomid = 0` for any reach whose downstream neighbour
 was not downloaded, so a river leaving the fetch box becomes its own outlet.
@@ -517,10 +518,14 @@ Measured 2026-10-10: the 96 outlets inside the box are all NHDPlus terminals
 question (see Notes).
 
 ### Acceptance criteria
-- [ ] Every reach's outlet is an NHDPlus terminal, not the fetch-box edge
-- [ ] River distances between reaches whose LCA lies outside the box are
+- [x] Every reach's outlet is an NHDPlus terminal, not the fetch-box edge
+- [x] River distances between reaches whose LCA lies outside the box are
   finite and use the real downstream path lengths
-- [ ] Cached adjacency is invalidated when this changes distances
+- [x] Cached adjacency is invalidated when this changes distances
+- [x] `fetch` writes the reaches downstream of the box (comid, tocomid,
+  lengthkm; no geometry) beside the GeoPackages, and adds them to an older
+  data directory from the cached VAA
+- [x] `render` needs nothing outside the data directory
 
 ### Notes
 - 2026-10-15: Interior terminals are a separate issue. East of the Cascades
@@ -531,6 +536,39 @@ question (see Notes).
   23977830 (9 km², an ArtificialPath ending ~700 m from Big Soos Creek; fits
   Lake Meridian). NHDPlus non-network flowlines near both endpoints include
   no Pipeline or Underground Conduit. Sink handling is WSHED-29.
+- 2026-11-28: The box edge also cuts the NHDPlus shoreline chain. Hood
+  Canal runs along the box's west edge (−123.0 to −123.1), and the chain
+  leaves the box and comes back, so each stretch inside it is its own tree:
+  on Kitsap, outlets 24287186 (125 reaches), 24287280 (378), plus Dewatto
+  River 24288056 and Deer Creek 23989301, whose downstream Coastline reaches
+  were not downloaded. Their borders are the heavy Kitsap lines that stop at
+  the shore in `--bbox -123.1129 47 -121 48 --threshold-pct 98`. Traced
+  through the VAA, all five reach one terminal, 20324645, 4,800–5,500 km
+  downstream along the coast: once this is fixed, distances between
+  sea-draining rivers can run far along the shoreline (WSHED-30).
+- 2026-11-28: Measured on `data/columbia`: the 164 cut outlets trace to 2
+  terminals (163 to the Pacific shoreline terminal 20324645, 1 to Penn
+  Cove), through 3,281 reaches (6,513 km) outside the box. Examples:
+  Columbia – Willamette 173–827 km, Snohomish – Chehalis 2,007 km,
+  Snohomish – Columbia 2,290–3,056 km, the last two along the shore.
+- 2026-11-28: Decided with Jack, and promoted to ready then started: follow
+  the shoreline chain faithfully, as inside the box (making shoreline
+  distance cheaper is WSHED-30's call); trace at fetch time, so `render`
+  stays offline; trace before attaching sinks, which attach only to drawn
+  reaches. The auto threshold will shift up slightly.
+- 2026-11-28: Implemented: `fetch` writes `downstream.csv` (and adds it to
+  old directories); `build_network` appends its reaches after the drawn
+  ones. `data/columbia`: every outlet is now an NHDPlus Coastline terminal
+  (5 of them) and no edge is `inf`; `data/cincinnati` traces 36 cut rivers
+  through 14,449 reaches down the Ohio and Mississippi. Cached adjacency
+  needed no change, since distances are recomputed on load (WSHED-29).
+  Side effect at high `--threshold-pct`: borders that were `inf` were
+  always full width; now they compete in the percentile. On the PNW view
+  (`--bbox -123.1129 47 -121 48 --threshold-pct 98`) the threshold rose
+  from 124 to 298 km and the Cascade crest (~3,100–3,200 km) draws at about
+  half width; the Snohomish – Green/Cedar divide (243 km, was `inf`) and the
+  box-edge stubs disappear.
+- 2026-11-28: Closed.
 
 ## [WSHED-29] Attach interior sinks to the network
 
@@ -688,6 +726,15 @@ Output: a recommendation, with comparison renders of Puget Sound (e.g.
 `--bbox -122.65 47.30 -122.0 47.75`), and a follow-up implementation item.
 Easiest to evaluate after WSHED-28, though not blocked by it.
 
+### Notes
+- 2026-11-28: Correction to "Different chains" above. Chico and Curley
+  Creeks' 378-reach chain (outlet 24287280) is not separate in NHDPlus: it
+  is the same shoreline chain, cut where Hood Canal crosses the fetch box's
+  west edge (see WSHED-28's notes). Traced through the VAA, every Kitsap
+  outlet reaches one terminal, 20324645, roughly 5,000 km down the coast, so
+  NHDPlus may chain the whole Pacific shoreline. After WSHED-28 the
+  shoreline distances in option 1 could be very large.
+
 ## [WSHED-31] Remove files left from the raster pipeline
 
 - **Status:** idea
@@ -749,7 +796,7 @@ default does not overwrite. Raised by Jack during repo-docs (2026-10-31).
 ## [WSHED-34] Spike: which real sinks to show, and a simpler attachment rule
 
 - **Status:** question
-- **Priority:** unknown
+- **Priority:** P4
 - **Size:** session
 - **Depends on:** none
 - **Tags:** algorithm, data, exploration
@@ -766,7 +813,7 @@ look now.
   closed basins elsewhere in the Great Basin. Fetch a few small regions.
 - Render each with the current rule and with `--no-attach-sinks`.
 - Try Jack's simpler rule: **only attach a sink if there's a region that
-  doesn't flow into it**. Interpretation to confirm with Jack: attach a sink
+  doesn't flow into it**. Meaning (confirmed by Jack, 2026-11-28): attach a sink
   only where it ends at the edge of its own drainage, next to land that
   drains elsewhere (a stream that dies out near a river, an unmapped pump
   station). A sink whose end is surrounded on all sides by its own drainage
@@ -779,7 +826,7 @@ on to WSHED-35), with comparison renders, and revisions to WSHED-35.
 ## [WSHED-35] Use outside data to tell real closed basins from false sinks
 
 - **Status:** idea
-- **Priority:** unknown
+- **Priority:** P4
 - **Size:** session
 - **Depends on:** WSHED-34
 - **Tags:** algorithm, data, fetch
@@ -797,3 +844,31 @@ watersheds, instead of attaching them (WSHED-29). Sources, from WSHED-29's
 
 Deferred from WSHED-29 (2026-11-27) because `data/columbia` has no real
 closed basin to test against; WSHED-34 finds some first.
+
+## [WSHED-36] Water and flowlines drawn past the edge of the data
+
+- **Status:** done
+- **Priority:** unknown
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** rendering, bug
+- **Commits:** 51c2251
+
+NHDPlus returns water polygons and flowlines whole, so wide rivers, Puget
+Sound and lakes crossing the fetch box ran past the edge of the map (the
+Columbia at the east edge, the Ohio off the bottom of `data/cincinnati`).
+Raised by Jack, 2026-11-28.
+
+Fixed by clipping water fills, ice and marsh tints and flowlines to the land
+(catchment union) plus the fetch box. Clipping to the land alone would drop
+open water between catchments such as Puget Sound. The fetch box is not
+stored, so `render` recovers it from the catchments: a bbox fetch keeps every
+catchment touching the box, so the west edge is the least eastern extent of
+any catchment, and so on. Exact for `data/columbia` (−123, 45, −119, 48) and
+`data/cincinnati`, within 0.01° for a tiny Rainier box. For a HUC fetch it is
+only a box around the HUC, so water just outside an irregular HUC boundary
+can still show.
+
+### Acceptance criteria
+- [x] No water or flowline is drawn outside the land plus the fetch box
+- [x] Open water inside the box between catchments (Puget Sound) is kept
