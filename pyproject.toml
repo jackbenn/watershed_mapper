@@ -17,3 +17,8 @@ dependencies = [
 
 [project.scripts]
 watershed-mapper = "watershed_mapper.__main__:main"
+
+[tool.setuptools]
+# Explicit, so the data/ and cache/ directories beside the package are not
+# mistaken for packages by setuptools' flat-layout discovery.
+packages = ["watershed_mapper"]

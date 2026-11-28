@@ -30,8 +30,14 @@ source .venv/bin/activate
 pip install -e .
 ```
 
-A conda env works the same way: the development one is `py312`, with the
-package installed editable as above.
+On Apple Silicon, use a native arm64 Python (e.g. Homebrew's
+`/opt/homebrew/bin/python3.10`). An Intel (x86_64) build running under Rosetta,
+such as an older Anaconda install, reports itself as macOS 10.16, so pip finds
+no pyproj wheel and fails trying to compile it ("proj executable not found").
+Check with `python3 -c "import platform; print(platform.machine())"`, which
+should print `arm64`.
+
+A conda env works the same way, provided it is arm64 (see above).
 
 ### Run
 
