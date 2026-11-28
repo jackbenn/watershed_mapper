@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 34 · Schema: v1
+Prefix: WSHED · Next ID: 36 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -534,12 +534,13 @@ question (see Notes).
 
 ## [WSHED-29] Attach interior sinks to the network
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** unknown
 - **Size:** session
 - **Depends on:** none
 - **Tags:** algorithm, data
-- **Related:** WSHED-22, WSHED-28
+- **Related:** WSHED-22, WSHED-28, WSHED-34, WSHED-35
+- **Commits:** c2492b4
 
 Reaches that NHDPlus marks terminal (`dnhydroseq = 0`) inside the map start
 their own watershed, so every border around them gets `river_dist = inf` and
@@ -596,6 +597,46 @@ Lake, Lake Abert) lie outside this box.
 Suggested design: attach by default with the gap included; never attach
 sea outlets; keep basins flagged closed by WBD (or above a drainage-area
 cutoff if WBD is unavailable) as separate watersheds.
+
+### Acceptance criteria
+- [x] `fetch` stores each reach's NHDPlus terminal flag (`dnhydroseq = 0`),
+  `ftype` and `totdasqkm` in `flowlines.gpkg`; re-running `fetch` on an
+  older data directory adds them from the cached VAA without re-downloading
+- [x] `render` attaches every interior sink's terminal reach to the nearest
+  reach outside its own tree, adding the straight-line gap to its length
+- [x] `Coastline` terminals are never attached; a terminal within 200 m of
+  a `Coastline` reach is joined to that reach, not to an inland one
+- [x] Attachments never form a cycle; a sink may attach to another sink
+- [x] Rivers cut at the fetch-box edge are not treated as sinks (WSHED-28)
+- [x] `--no-attach-sinks` restores the current behaviour
+- [x] On a data directory without the new columns, `render` warns and draws
+  without attaching
+- [x] Lake Washington crop: the touching pair 23977880 / 23977830 renders
+  at ordinary tributary weight
+
+### Notes
+- 2026-11-27: Decided with Jack: attach all sinks for now, with no
+  closed-basin classification (a large basin keeps its outline anyway;
+  WBD `hutype = C` is a follow-up once there is data with a real closed
+  basin); attach by default, with `--no-attach-sinks` to turn it off.
+  `data/columbia` has 2 roots with `terminalfl = 1` whose `dnhydroseq`
+  points outside the box; they are treated as box-edge cuts, not sinks.
+- 2026-11-27: Implemented. `data/columbia`: 91 attached (gap median
+  1.19 km, max 10.68 km), 5 sea outlets left alone, matching the October
+  experiment. The edge cache now stores geometry only in effect: distances
+  are recomputed from the network on every load (0.3 s on Columbia), so
+  toggling `--no-attach-sinks` needs no rebuild. That also covers
+  WSHED-28's cache criterion.
+- 2026-11-28: Jack found full-weight rings on Vashon and Harstine Islands
+  (`--bbox -123.1129 47 -121 48 --threshold-pct 98`). Both were streams
+  ending 0 m from a `Coastline` reach but not routed into its chain
+  (23990385 north Vashon, 23990589 south Harstine), which the first version
+  skipped as sea outlets, leaving them separate from the rest of the island.
+  They are now joined to the nearest `Coastline` reach. In that view all
+  remaining `inf` borders (570 edges, 651 km) are between trees cut at the
+  fetch-box edge: WSHED-28, not WSHED-2.
+- 2026-11-28: Closed. Closed-basin handling moved to WSHED-34 (spike:
+  real examples and a simpler rule) and WSHED-35 (outside data).
 
 ## [WSHED-30] Spike: distance between watersheds that drain to the sea
 
@@ -704,3 +745,55 @@ default does not overwrite. Raised by Jack during repo-docs (2026-10-31).
 ### Acceptance criteria
 - [ ] A default `render` writes into an ignored directory and changes no tracked file
 - [ ] The README example image is not overwritten by a default render
+
+## [WSHED-34] Spike: which real sinks to show, and a simpler attachment rule
+
+- **Status:** question
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** algorithm, data, exploration
+- **Related:** WSHED-29, WSHED-35
+
+WSHED-29 attaches every interior sink to the nearest outside reach. Before
+pulling in other data to tell real closed basins apart (WSHED-35), find the
+sinks that should actually show as their own watersheds, and see how they
+look now.
+
+**What to do:**
+- Find examples of real sinks worth showing: candidates are Harney Basin,
+  Summer Lake and Lake Abert in Oregon (outside the `data/columbia` box), and
+  closed basins elsewhere in the Great Basin. Fetch a few small regions.
+- Render each with the current rule and with `--no-attach-sinks`.
+- Try Jack's simpler rule: **only attach a sink if there's a region that
+  doesn't flow into it**. Interpretation to confirm with Jack: attach a sink
+  only where it ends at the edge of its own drainage, next to land that
+  drains elsewhere (a stream that dies out near a river, an unmapped pump
+  station). A sink whose end is surrounded on all sides by its own drainage
+  (a lake in the middle of a closed basin) stays a separate watershed. Render
+  the examples, and the `data/columbia` sinks, under that rule too.
+
+Output: a recommendation (keep attach-all, adopt the simpler rule, or go
+on to WSHED-35), with comparison renders, and revisions to WSHED-35.
+
+## [WSHED-35] Use outside data to tell real closed basins from false sinks
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** WSHED-34
+- **Tags:** algorithm, data, fetch
+- **Related:** WSHED-29
+
+Keep basins that an authoritative source marks closed as separate
+watersheds, instead of attaching them (WSHED-29). Sources, from WSHED-29's
+"Telling sink types apart":
+- WBD HUC-12 `hutype = C` marks closed basins. Verified 2026-10-15 that
+  `pynhd.WaterData("wbd12")` returns `hutype` (values seen near Puget Sound:
+  S, F, W, I) and `noncontributingareasqkm`. It would add a download to
+  `fetch`.
+- NHDPlusV2 keeps its own sink records with a reason for each; unclear
+  whether `pynhd` can reach them.
+
+Deferred from WSHED-29 (2026-11-27) because `data/columbia` has no real
+closed basin to test against; WSHED-34 finds some first.
