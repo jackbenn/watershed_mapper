@@ -776,6 +776,11 @@ is archived, or is rewritten for the vector tool; check `STORIES.md` likewise.
 - [ ] The three files are gone and nothing refers to them
 - [ ] `SPEC.md` no longer describes commands the tool does not have
 
+### Notes
+- 2026-11-28: `terrain.txt` removed at Jack's request (its uncommitted
+  local change discarded with it). `sample.txt`, `sample.png` and `SPEC.md`
+  remain.
+
 ## [WSHED-32] No tests
 
 - **Status:** idea

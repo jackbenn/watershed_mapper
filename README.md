@@ -13,6 +13,11 @@ maximum weight, making them the dominant visible feature.
 
 ![Example map](map.png)
 
+*Puget Sound and the Cascades: the heaviest line is the divide between the
+Puget Sound basins and the Columbia. Rendered with
+`watershed-mapper render data/columbia/ --bbox -123.1129 47 -120 48 --height 800`
+from a fetch of `--bbox -123 45 -119 48`.*
+
 ---
 
 ## Getting started
