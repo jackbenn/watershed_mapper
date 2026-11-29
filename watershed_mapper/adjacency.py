@@ -7,7 +7,8 @@ Steps
 1. Spatial index join (R-tree backed) to find catchment polygon pairs that share
    any boundary (predicate='touches').
 2. Filter self-joins and duplicates (keep pair where left_index < right_index).
-3. Extract shared boundary geometry via polygon boundary intersection.
+3. Extract shared boundary geometry via polygon boundary intersection, and
+   merge its segments into whole lines.
 4. Compute river_distance for each pair.
 
 Waterbodies play no part here: borders running into a lake are kept whole,
@@ -54,6 +55,7 @@ def build_adjacency(
     list of AdjEdge
     """
     import geopandas as gpd
+    import shapely
     from shapely.errors import TopologicalError
     from .network import river_distance
 
@@ -102,6 +104,13 @@ def build_adjacency(
             continue
         if shared is None or shared.is_empty:
             continue
+        # The intersection comes back as one 2-point segment per vertex
+        # pair; join them into whole lines so the renderer can smooth them.
+        # A border that touches at a point only merges to nothing: keep it,
+        # since every edge counts toward the width percentiles.
+        merged = shapely.line_merge(shared)
+        if not merged.is_empty:
+            shared = merged
 
         # River distance
         idx_a = comid_to_idx.get(fid_a)
@@ -141,7 +150,7 @@ def distances_array(edges: list[AdjEdge]) -> np.ndarray:
 
 # Bump when AdjEdge or build_adjacency changes in a way that alters its output,
 # so caches written by older code are rebuilt rather than reused.
-CACHE_VERSION = 2
+CACHE_VERSION = 3  # 3: shared boundaries line-merged
 CACHE_FILENAME = "adjacency.pkl"
 _SOURCE_FILES = ("flowlines.gpkg", "catchments.gpkg")
 

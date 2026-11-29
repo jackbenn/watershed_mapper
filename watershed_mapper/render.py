@@ -84,104 +84,70 @@ def _auto_params(
     return threshold, top
 
 
-# ── Chaikin corner-cutting (copied from raster render.py) ────────────────────
+# ── Chaikin corner-cutting ────────────────────────────────────────────────────
 
-def _chaikin_open(pts: list, pt_widths: list, iterations: int) -> tuple[list, list]:
-    """Chaikin's algorithm for an open polyline. Endpoints are kept fixed."""
+def _chaikin_open(pts: np.ndarray, iterations: int) -> np.ndarray:
+    """Chaikin's algorithm for an open polyline, shape (n, 2). Endpoints stay fixed."""
     for _ in range(iterations):
         if len(pts) <= 2:
             break
-        n = len(pts)
-        new_pts = [pts[0]]
-        new_w   = [pt_widths[0]]
-        for i in range(n - 1):
-            p0, p1 = pts[i], pts[i + 1]
-            w0, w1 = pt_widths[i], pt_widths[i + 1]
-            Q  = (0.75*p0[0] + 0.25*p1[0],  0.75*p0[1] + 0.25*p1[1])
-            R  = (0.25*p0[0] + 0.75*p1[0],  0.25*p0[1] + 0.75*p1[1])
-            wQ = 0.75*w0 + 0.25*w1
-            wR = 0.25*w0 + 0.75*w1
-            if i == n - 2:
-                new_pts.append(Q);        new_w.append(wQ)
-                new_pts.append(pts[-1]);  new_w.append(pt_widths[-1])
-            elif i == 0:
-                new_pts.append(R);        new_w.append(wR)
-            else:
-                new_pts.append(Q);        new_w.append(wQ)
-                new_pts.append(R);        new_w.append(wR)
-        pts, pt_widths = new_pts, new_w
-    return pts, pt_widths
+        q = 0.75 * pts[:-1] + 0.25 * pts[1:]
+        r = 0.25 * pts[:-1] + 0.75 * pts[1:]
+        # Interleave Q0 R0 Q1 R1 …, then drop Q0 and the last R: the cuts
+        # next to each endpoint are replaced by the endpoint itself.
+        qr = np.stack([q, r], axis=1).reshape(-1, 2)
+        pts = np.concatenate([pts[:1], qr[1:-1], pts[-1:]])
+    return pts
 
 
-def _chaikin_closed(pts: list, pt_widths: list, iterations: int) -> tuple[list, list]:
+def _chaikin_closed(pts: np.ndarray, iterations: int) -> np.ndarray:
     """Chaikin's algorithm for a closed polyline (pts[0] == pts[-1])."""
-    pts       = list(pts[:-1])
-    pt_widths = list(pt_widths[:-1])
+    pts = pts[:-1]
     for _ in range(iterations):
-        n = len(pts)
-        new_pts = []
-        new_w   = []
-        for i in range(n):
-            p0, p1 = pts[i], pts[(i + 1) % n]
-            w0, w1 = pt_widths[i], pt_widths[(i + 1) % n]
-            new_pts += [
-                (0.75*p0[0] + 0.25*p1[0],  0.75*p0[1] + 0.25*p1[1]),
-                (0.25*p0[0] + 0.75*p1[0],  0.25*p0[1] + 0.75*p1[1]),
-            ]
-            new_w += [0.75*w0 + 0.25*w1,  0.25*w0 + 0.75*w1]
-        pts, pt_widths = new_pts, new_w
-    pts.append(pts[0])
-    pt_widths.append(pt_widths[0])
-    return pts, pt_widths
+        nxt = np.roll(pts, -1, axis=0)
+        q = 0.75 * pts + 0.25 * nxt
+        r = 0.25 * pts + 0.75 * nxt
+        pts = np.stack([q, r], axis=1).reshape(-1, 2)
+    return np.concatenate([pts, pts[:1]])
+
+
+def _smooth(coords: np.ndarray, smoothing: int) -> np.ndarray:
+    """Chaikin-smooth one coordinate array, treating it as closed if it is a ring."""
+    if smoothing <= 0:
+        return coords
+    if len(coords) > 2 and np.array_equal(coords[0], coords[-1]):
+        return _chaikin_closed(coords, smoothing)
+    return _chaikin_open(coords, smoothing)
 
 
 # ── Geometry helpers ──────────────────────────────────────────────────────────
 
-def _geom_to_linestrings(geom) -> list:
+def _linestring_coords(geoms) -> tuple[list, np.ndarray]:
     """
-    Flatten a Shapely geometry (LineString, MultiLineString, GeometryCollection,
-    or any mix) into a list of coordinate arrays, each shape (n, 2).
+    Every LineString part of an array of geometries (LineStrings,
+    MultiLineStrings, GeometryCollections; points and polygons are dropped)
+    as a list of (n, 2) coordinate arrays, with the index of the geometry
+    each came from.
     """
-    from shapely.geometry import LineString, MultiLineString, GeometryCollection
+    import shapely
 
-    results = []
-
-    def _collect(g):
-        if g is None or g.is_empty:
-            return
-        t = g.geom_type
-        if t == "LineString":
-            coords = np.array(g.coords)
-            if len(coords) >= 2:
-                results.append(coords)
-        elif t in ("MultiLineString", "GeometryCollection"):
-            for sub in g.geoms:
-                _collect(sub)
-        # Points and polygons are ignored
-
-    _collect(geom)
-    return results
-
-
-def _apply_chaikin(
-    coords: np.ndarray,
-    width: float,
-    smoothing: int,
-) -> tuple[list, list]:
-    """Apply Chaikin smoothing to a coordinate array; return (segments, widths)."""
-    pts = [(float(x), float(y)) for x, y in coords]
-    pt_widths = [width] * len(pts)
-
-    is_closed = (pts[0] == pts[-1]) and len(pts) > 2
-    if smoothing > 0:
-        if is_closed:
-            pts, pt_widths = _chaikin_closed(pts, pt_widths, smoothing)
-        else:
-            pts, pt_widths = _chaikin_open(pts, pt_widths, smoothing)
-
-    segs   = [[pts[i], pts[i + 1]] for i in range(len(pts) - 1)]
-    widths = [0.5 * (pt_widths[i] + pt_widths[i + 1]) for i in range(len(pts) - 1)]
-    return segs, widths
+    geoms = np.asarray(geoms, dtype=object)
+    parts, owner = shapely.get_parts(geoms, return_index=True)
+    # A GeometryCollection's parts may themselves be multi-part.
+    while True:
+        multi = np.isin(shapely.get_type_id(parts), (4, 5, 6, 7))
+        if not multi.any():
+            break
+        sub, sub_owner = shapely.get_parts(parts[multi], return_index=True)
+        owner = np.concatenate([owner[~multi], owner[multi][sub_owner]])
+        parts = np.concatenate([parts[~multi], sub])
+    is_line = shapely.get_type_id(parts) == 1
+    parts, owner = parts[is_line], owner[is_line]
+    coords, idx = shapely.get_coordinates(parts, return_index=True)
+    counts = np.bincount(idx, minlength=len(parts))
+    lines = np.split(coords, np.cumsum(counts)[:-1])
+    keep = counts >= 2
+    return [ln for ln, k in zip(lines, keep) if k], owner[keep]
 
 
 # ── CRS / projection ──────────────────────────────────────────────────────────
@@ -395,7 +361,6 @@ def vrender(
     """
     import geopandas as gpd
     import shapely
-    from shapely.ops import unary_union
     import pyproj
     from .verbose import Laps
 
@@ -452,22 +417,16 @@ def vrender(
     ax.set_facecolor(bg_color)
     fig.patch.set_facecolor(bg_color)
 
-    # ── Background: catchment union (land area) ───────────────────────────
-    land = None
-    try:
-        land = unary_union(catchments["geometry"].values)
-        if not land.is_empty:
-            _draw_shapely(ax, land, facecolor=bg_color, edgecolor="none", zorder=0)
-    except Exception:
-        land = None
-    lap("land union")
-
     # Water and flowlines are fetched whole, so they run past the data. Clip
     # them to the land plus the fetch box; the box keeps open water such as
-    # Puget Sound that lies between catchments.
+    # Puget Sound that lies between catchments. The catchments tile the land,
+    # so a coverage union is exact and far faster than unary_union. The land
+    # itself is not drawn: it would be bg_color on a bg_color background.
+    # The two are joined in one path rather than by a geometry union: with
+    # rings oriented, the nonzero fill rule makes the path their union.
     from matplotlib.patches import PathPatch
-    region = data_box if land is None or land.is_empty else land.union(data_box)
-    clip = PathPatch(_shapely_path(region), transform=ax.transData)
+    land = shapely.coverage_union_all(catchments["geometry"].values)
+    clip = PathPatch(_shapely_path([land, data_box]), transform=ax.transData)
     lap("clip region")
 
     # ── Glacier and marsh tints (beneath the boundary lines) ──────────────
@@ -475,63 +434,40 @@ def vrender(
     if waterbodies is not None:
         open_water, ice, marsh = _split_waterbodies(waterbodies)
         for layer, color in ((marsh, marsh_color), (ice, ice_color)):
-            for geom in layer["geometry"]:
-                if geom is not None and not geom.is_empty:
-                    _draw_shapely(ax, geom, facecolor=color, edgecolor="none", zorder=0.5,
-                                  clip_path=clip)
+            _draw_polygons(ax, layer["geometry"].values, clip, facecolor=color, zorder=0.5)
     lap("ice and marsh")
 
     # ── Boundary lines (drawn first so water covers them) ─────────────────
-    all_segs:   list = []
-    all_widths: list = []
-
-    for proj_geom, w in zip(vis_geoms, vis_widths):
-        linestrings = _geom_to_linestrings(proj_geom)
-        for coords in linestrings:
-            if smoothing > 0:
-                segs, seg_ws = _apply_chaikin(coords, w, smoothing)
-            else:
-                segs   = [[tuple(coords[i]), tuple(coords[i + 1])]
-                          for i in range(len(coords) - 1)]
-                seg_ws = [w] * len(segs)
-            all_segs.extend(segs)
-            all_widths.extend(seg_ws)
-
-    if all_segs:
+    # Each edge has one width along its length, so each smoothed part goes
+    # to the collection whole, as a polyline.
+    lines, owner = _linestring_coords(vis_geoms)
+    if lines:
+        lines = [_smooth(c, smoothing) for c in lines]
+        line_widths = vis_widths[owner]
         rgb = mcolors.to_rgb(line_color)
-        alphas = _line_alphas(all_widths, max_width)
+        alphas = _line_alphas(line_widths, max_width)
         lc = LineCollection(
-            all_segs, linewidths=all_widths, zorder=1,
+            lines, linewidths=line_widths, zorder=1,
             colors=np.column_stack([np.tile(rgb, (len(alphas), 1)), alphas]),
         )
-        ax.add_collection(lc)
-    lap("boundary lines")
+        ax.add_collection(lc, autolim=False)
+    lap(f"boundary lines ({len(lines)} polylines)")
 
     # ── Flowlines (river channels, drawn over boundary lines) ─────────────
     if flowlines is not None and len(flowlines) > 0 and flowline_width > 0:
         fl_proj = _project_geodataframe(flowlines.copy(), crs)
-        fl_segs = []
-        for geom in fl_proj["geometry"]:
-            ls = _geom_to_linestrings(geom)
-            for coords in ls:
-                fl_segs.extend(
-                    [[tuple(coords[i]), tuple(coords[i + 1])]
-                     for i in range(len(coords) - 1)]
-                )
-        if fl_segs:
+        fl_lines, _ = _linestring_coords(fl_proj["geometry"].values)
+        if fl_lines:
             fl_lc = LineCollection(
-                fl_segs, linewidths=flowline_width, colors=water_color, zorder=2
+                fl_lines, linewidths=flowline_width, colors=water_color, zorder=2
             )
             fl_lc.set_clip_path(clip)
-            ax.add_collection(fl_lc)
+            ax.add_collection(fl_lc, autolim=False)
     lap("flowlines")
 
     # ── Open-water fills (drawn last to mask lines inside water) ──────────
     if open_water is not None and len(open_water) > 0:
-        for geom in open_water["geometry"]:
-            if geom is not None and not geom.is_empty:
-                _draw_shapely(ax, geom, facecolor=water_color, edgecolor="none", zorder=3,
-                              clip_path=clip)
+        _draw_polygons(ax, open_water["geometry"].values, clip, facecolor=water_color, zorder=3)
     lap("open water")
 
     # ── Set axis limits from the view extent or catchment bounds ─────────
@@ -549,38 +485,49 @@ def vrender(
 
 # ── Shapely → matplotlib patch ────────────────────────────────────────────────
 
-def _polygons(geom) -> list:
-    """The polygons in a Polygon, MultiPolygon or GeometryCollection."""
-    if geom.geom_type == "Polygon":
-        return [geom]
-    if geom.geom_type in ("MultiPolygon", "GeometryCollection"):
-        return [p for g in geom.geoms for p in _polygons(g)]
-    return []
+def _shapely_path(geoms) -> "Path":
+    """
+    One matplotlib Path for every polygon in a geometry or array of them.
 
-
-def _shapely_path(geom) -> "Path":
-    """One matplotlib Path for all of a geometry's polygons, holes included."""
+    Rings are oriented (exteriors counter-clockwise, holes clockwise), so
+    under the nonzero fill rule matplotlib uses, holes stay open and
+    overlapping polygons fill as their union.
+    """
+    import shapely
     from matplotlib.path import Path
 
-    verts: list = []
-    codes: list = []
-    for poly in _polygons(geom):
-        for ring in (poly.exterior, *poly.interiors):
-            pts = list(ring.coords)
-            verts += pts
-            codes += [Path.MOVETO] + [Path.LINETO] * (len(pts) - 2) + [Path.CLOSEPOLY]
+    geoms = np.atleast_1d(np.asarray(geoms, dtype=object))
+    geoms = geoms[~(shapely.is_missing(geoms) | shapely.is_empty(geoms))]
+    polys = shapely.get_parts(geoms)
+    while True:  # GeometryCollections may nest multi-part geometries
+        multi = shapely.get_type_id(polys) != 3
+        if not multi.any():
+            break
+        polys = np.concatenate([polys[~multi], shapely.get_parts(polys[multi])])
+        polys = polys[np.isin(shapely.get_type_id(polys), (3, 6, 7))]
+    if len(polys) == 0:
+        return Path(np.zeros((0, 2)))
+    polys = shapely.orient_polygons(polys)
+    rings = shapely.get_rings(polys)  # each exterior, then its holes
+    verts, idx = shapely.get_coordinates(rings, return_index=True)
+    counts = np.bincount(idx, minlength=len(rings))
+    codes = np.full(len(verts), Path.LINETO, dtype=Path.code_type)
+    starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    codes[starts] = Path.MOVETO
+    codes[starts + counts - 1] = Path.CLOSEPOLY
     return Path(verts, codes)
 
 
-def _draw_shapely(ax, geom, clip_path=None, **kwargs) -> None:
-    """Draw a Shapely Polygon or MultiPolygon as a matplotlib patch."""
+def _draw_polygons(ax, geoms, clip_path=None, **kwargs) -> None:
+    """Draw an array of Shapely polygons as one borderless matplotlib patch."""
     import matplotlib.patches as mpatches
 
-    for poly in _polygons(geom):
-        try:
-            patch = mpatches.PathPatch(_shapely_path(poly), **kwargs)
-            if clip_path is not None:
-                patch.set_clip_path(clip_path)
-            ax.add_patch(patch)
-        except Exception:
-            pass
+    path = _shapely_path(geoms)
+    if len(path.vertices) == 0:
+        return
+    patch = mpatches.PathPatch(path, edgecolor="none", **kwargs)
+    if clip_path is not None:
+        patch.set_clip_path(clip_path)
+    # add_artist, not add_patch: add_patch walks every vertex in Python to
+    # update the data limits, and vrender sets the limits itself.
+    ax.add_artist(patch)
