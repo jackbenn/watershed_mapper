@@ -487,12 +487,13 @@ memory notes the same stale "25th percentile".
 
 ## [WSHED-27] Faster drawing: whole-line collections, drop the land union
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** unknown
 - **Size:** session
 - **Depends on:** none
 - **Tags:** rendering, performance
 - **Related:** WSHED-3, WSHED-19
+- **Commits:** 8af22bd
 
 After WSHED-3 and WSHED-19, a cached Columbia render is 71 s, nearly all of it
 drawing: boundary-line Chaikin smoothing 28 s, flowlines 14 s, land union
@@ -509,8 +510,24 @@ drawing: boundary-line Chaikin smoothing 28 s, flowlines 14 s, land union
   `PathCollection` (or one compound path) may be faster.
 
 ### Acceptance criteria
-- [ ] Cached Columbia render time drops substantially (target: under 30 s)
-- [ ] Output is visually unchanged; any pixel differences are explained
+- [x] Cached Columbia render time drops substantially (target: under 30 s)
+- [x] Output is visually unchanged; any pixel differences are explained
+
+### Notes
+- 2026-11-28: cached Columbia render 46 s → 6 s; drawing 42 s → 3 s (land
+  union 6.3 → 0.3 via `coverage_union_all`, boundary lines 10.4 → 1.0,
+  flowlines 7.5–17 → 0.3, open water 3.7 → 0.01, save 3.4 → 1.2). Much of
+  the open-water cost was matplotlib's `add_patch` walking every vertex to
+  update data limits; `add_artist` and `autolim=False` skip it.
+- 2026-11-28: the land fill was invisible, as suspected, and is no longer
+  drawn; the union is still needed for the clip path.
+- 2026-11-28: before smoothing was fixed, the polyline change alone differed
+  from the old output in ~11% of pixels by a shade (23 px by >10%), all at
+  segment joints, where overlapping translucent segments used to darken.
+- 2026-11-28: found that Chaikin never ran on boundary lines: the
+  intersection returns 2-point segments only. Shared boundaries are now
+  line-merged in `adjacency.py` (cache v3), so borders are really smoothed;
+  Jack chose this (variant B) over keeping the unsmoothed look.
 
 ## [WSHED-28] Trace river distance through the national network
 
