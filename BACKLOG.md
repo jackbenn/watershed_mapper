@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 44 · Schema: v1
+Prefix: WSHED · Next ID: 46 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -1146,3 +1146,72 @@ Noted 2026-11-28, added to the backlog 2026-11-29 at Jack's request.
 - [ ] `fetch` writes the region it was given into the data directory
 - [ ] `render` uses the stored region when present and recovers the box as
   now when it is not
+
+## [WSHED-44] Basins that leave the US separately are never joined
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** unknown
+- **Depends on:** none
+- **Tags:** algorithm, data
+- **Related:** WSHED-28, WSHED-30, WSHED-35
+
+NHDPlus stops at the Canadian border, so river systems that join in Canada
+end at separate terminals, and every border between them is `inf` (full
+weight). Found 2026-11-29 on `data/new-york` (`fetch --bbox -79.8 40.45
+-71.8 45.05`; 0.66% of edges `inf`, against 0.1% in Washington). Six trees:
+the Atlantic tree (83k reaches, which also holds the Allegheny through the
+Gulf coast chain), Lake Ontario (16k), the Adirondack St. Lawrence
+tributaries (7k), Lake Champlain (3.6k), Lake Erie (1.9k) and a 33-reach
+tree at the Vermont–Quebec corner. Heaviest `inf` stretches: Lake Ontario
+vs Atlantic, 832 edges across the middle of the state; Champlain vs
+Atlantic, 446; Ontario vs the St. Lawrence tributaries, 315.
+
+All of these reach the sea through the St. Lawrence. Ontario vs Atlantic
+is a major divide anyway, but Lake Erie vs Lake Ontario and Champlain vs
+the St. Lawrence tributaries should be modest. Options: a known join for
+each border terminal (Niagara River to Lake Ontario, the St. Lawrence and
+Richelieu downstream), entered by hand or from Canadian data; or the shared
+sea endpoint of WSHED-30's option 2. The same issue will apply on the
+Columbia, Kootenai and Okanogan in Washington wherever the data's tree is
+cut at the border.
+
+Related scale issue on the same data: the Allegheny–Susquehanna divide
+measures about 16,000 km, through the Mississippi, the Gulf and the
+Atlantic coast chain, so the 99.9th percentile (TOP_PCT) is 15,758 km and
+the 99th-percentile border gets about 39% of full width (56% in Washington).
+
+## [WSHED-45] Spike: how far does NHDPlus HR reach into Canada?
+
+- **Status:** question
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** data, exploration
+- **Related:** WSHED-44
+
+NHDPlus (v2, what `fetch` uses) stops at the Canadian border apart from a
+few huge flowline-less catchments. NHDPlus HR, the high-resolution
+successor, is reportedly built for drainage basins that cross the border,
+from data harmonised between the two countries (IJC Hydrographic Data
+Harmonization Task Force). If it covers the Great Lakes, Lake Champlain and
+the Columbia, Kootenai and Okanogan, it would join the basins that WSHED-44
+finds separate and fill in Canadian land, in the same family of data, and
+`pynhd` can already fetch it. Its catchments are also much finer.
+
+Alternatives found 2026-11-29, if it does not: the Canadian Hydrospatial
+Network (NRCan; catchments, flow direction, traversable network; partial
+coverage, mostly in the east), the Great Lakes Hydrography Dataset
+(binational, about 5,600 watersheds, coarse), provincial data (Ontario
+Integrated Hydrology, BC Freshwater Atlas, Quebec GRHQ), and MERIT-Basins
+(global, consistent across the border, catchments about 15 times larger
+than NHDPlus's, reportedly non-commercial licence).
+
+**What to do:** check NHDPlus HR's coverage north of the border for those
+basins; fetch one small cross-border region (the Niagara, or the Okanogan)
+and see how its identifiers, topology and catchments compare with NHDPlus
+v2's; estimate what `fetch`, `network` and the cache would need to read it.
+
+Output: a recommendation (adopt NHDPlus HR, near the border or everywhere;
+use another source; or join basins by hand for WSHED-44), and follow-up
+items.
