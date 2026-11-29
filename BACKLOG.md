@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 38 · Schema: v1
+Prefix: WSHED · Next ID: 40 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -966,3 +966,57 @@ data rather than the code).
 ### Acceptance criteria
 - [ ] A change to which catchments are in the network invalidates the cache
 - [ ] An unchanged rerun still reuses the cache
+
+## [WSHED-38] Default the render view to the fetch box, not the catchments' extent
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** rendering, cli
+- **Related:** WSHED-24, WSHED-36
+
+Without `--bbox`, `render` sizes the view and centres the projection on the
+catchments' bounds. A bbox fetch keeps every catchment touching the box,
+whole, so one huge catchment can stretch those bounds far past the box.
+NHDPlus covers Canada with a few such catchments and no flowlines (the
+upper Columbia in BC is one catchment of 54,881 km²), so on `data/washington`
+(`fetch --bbox -124.9 45.5 -116.9 49.0`, 2026-11-29) the view runs to
+52.9°N, the projection is centred on southern BC, and the state fills the
+bottom half of the image. `render --bbox -124.9 45.5 -116.9 49.0` works
+around it.
+
+The default view (and the default projection centre) should be the fetch
+box. `render.fetch_box()` already recovers it from the catchments for the
+water clip; storing the box at fetch time instead would make it exact for
+HUC fetches too and would also let `fetch` skip the region argument when
+the data is cached (a loose end from WSHED-28/29).
+
+### Acceptance criteria
+- [ ] On `data/washington`, `render` with no `--bbox` frames the fetch box
+- [ ] `--bbox` still overrides the view
+- [ ] Data fetched before the change still renders, with the box recovered
+  from the catchments as now
+
+## [WSHED-39] Scale line widths with the output size
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** rendering
+
+Line widths (`--line-max-width`, default 3 pt, and `--flowline-width`) are
+in points at a fixed 100 dpi, so they stay the same number of pixels
+whatever `--width`/`--height` is. On the Washington map at 4800×3120
+(2026-11-29) the main divides are about 4 px wide and read as faint over
+the whole image, though detail is good when zoomed in. Scaling widths
+with the image (for instance with its diagonal relative to 1600×1200), or
+a single `--scale` factor, would let a large render look like a bigger
+copy of a small one. How far widths should grow is a visual choice: show
+Jack labelled variants.
+
+### Acceptance criteria
+- [ ] A large render can be made to look like an enlarged default-size one
+  without hand-tuning each width option
+- [ ] Default-size renders are unchanged
