@@ -43,22 +43,44 @@ def default_workers() -> int:
     return os.cpu_count() or 1
 
 
-def _map_chunks(fn, n: int, workers: int) -> list:
+def _map_chunks(fn, n: int, workers: int, desc: str, unit: str) -> list:
     """
     Apply fn to index chunks covering range(n), returning results in order.
 
     Shapely's vectorised functions release the GIL inside GEOS, so threads
     run them in parallel without copying geometries to other processes.
-    One worker runs everything in this thread, as a single chunk.
-    """
-    if workers <= 1 or n == 0:
-        return [fn(np.arange(n))]
-    from concurrent.futures import ThreadPoolExecutor
+    One worker runs the chunks in turn in this thread.
 
-    # Several chunks per worker, so a slow chunk does not leave cores idle.
-    chunks = np.array_split(np.arange(n), min(n, workers * 8))
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        return list(ex.map(fn, chunks))
+    Progress goes to a tqdm bar on stderr, counted in items, as chunks
+    finish. The bar is shown only when stderr is a terminal, so logs and
+    pipes get no carriage-return noise.
+    """
+    import sys
+    from tqdm import tqdm
+
+    if n == 0:
+        return [fn(np.arange(0))]
+    # Several chunks per worker, so a slow chunk does not leave cores idle,
+    # and enough in all for the bar to move smoothly.
+    chunks = np.array_split(np.arange(n), min(n, max(64, workers * 8)))
+    results: list = [None] * len(chunks)
+    with tqdm(total=n, desc=f"  {desc}", unit=f" {unit}", unit_scale=True,
+              file=sys.stderr, disable=None, leave=False) as bar:
+        if workers <= 1:
+            for i, ch in enumerate(chunks):
+                results[i] = fn(ch)
+                bar.update(len(ch))
+            return results
+
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures = {ex.submit(fn, ch): i for i, ch in enumerate(chunks)}
+            for fut in as_completed(futures):
+                i = futures[fut]
+                results[i] = fut.result()
+                bar.update(len(chunks[i]))
+    return results
 
 
 def _shared_boundaries(boundaries: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -132,7 +154,7 @@ def build_adjacency(
         q, t = tree.query(geoms[rows], predicate="touches")
         return rows[q], t
 
-    found = _map_chunks(_touching, len(geoms), workers)
+    found = _map_chunks(_touching, len(geoms), workers, "touching", "catchments")
     left = np.concatenate([f[0] for f in found])
     right = np.concatenate([f[1] for f in found])
 
@@ -148,7 +170,7 @@ def build_adjacency(
     boundaries = shapely.boundary(geoms)
     shared = np.concatenate(_map_chunks(
         lambda p: _shared_boundaries(boundaries, left[p], right[p]),
-        len(left), workers,
+        len(left), workers, "boundaries", "pairs",
     )) if len(left) else np.empty(0, dtype=object)
 
     # ── Build adjacency edges ─────────────────────────────────────────────

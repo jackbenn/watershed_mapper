@@ -218,7 +218,7 @@ tuning the threshold much less of a guess-and-check process.
 
 ## [WSHED-15] Progress bar for adjacency and intersection
 
-- **Status:** ready
+- **Status:** done
 - **Priority:** P3
 - **Size:** quick
 - **Depends on:** none
@@ -228,8 +228,17 @@ The adjacency spatial join and geometry intersection loop are the slow steps
 on large regions. A simple tqdm progress bar would make the wait less opaque.
 
 ### Acceptance criteria
-- [ ] Both slow phases report progress
-- [ ] Output stays sane when not attached to a TTY
+- [x] Both slow phases report progress
+- [x] Output stays sane when not attached to a TTY
+
+### Notes
+- 2026-11-28: one tqdm bar per phase on stderr ("touching", counted in
+  catchments; "boundaries", in pairs), updated as `_map_chunks` chunks
+  finish, at least 64 chunks so it moves smoothly even with one worker.
+  `disable=None` hides it when stderr is not a terminal, so piped output has
+  no carriage returns; `leave=False` clears it before the next message.
+  Adds `tqdm` to the dependencies. Output is unchanged: edges still match
+  the old serial code exactly, and 1- and 8-worker renders are identical.
 
 ## [WSHED-16] `--crs` option
 
@@ -266,6 +275,7 @@ the data extent would support Alaska, Canada, and international data.
 - **Size:** session
 - **Depends on:** none
 - **Tags:** performance
+- **Commits:** bba5506
 
 The per-pair geometry intersection (`boundary.intersection`) is the bottleneck
 for large regions. It is embarrassingly parallel and could be distributed
