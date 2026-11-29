@@ -4,9 +4,9 @@ and compute river distances between them.
 
 Steps
 -----
-1. Spatial index join (R-tree backed) to find catchment polygon pairs that share
+1. Spatial index query (STRtree) to find catchment polygon pairs that share
    any boundary (predicate='touches').
-2. Filter self-joins and duplicates (keep pair where left_index < right_index).
+2. Keep each pair once, with the lower comid on the left.
 3. Extract shared boundary geometry via polygon boundary intersection, and
    merge its segments into whole lines.
 4. Compute river_distance for each pair.
@@ -14,7 +14,8 @@ Steps
 Waterbodies play no part here: borders running into a lake are kept whole,
 and the renderer's lake fill, drawn over the lines, hides the part in water.
 
-Result is a list of AdjEdge namedtuples.
+Result is a list of AdjEdge records. Steps 1 and 3 run on a thread pool:
+shapely's vectorised functions release the GIL while GEOS works.
 """
 
 from __future__ import annotations
@@ -35,10 +36,64 @@ class AdjEdge:
 
 # ── Main function ─────────────────────────────────────────────────────────────
 
+def default_workers() -> int:
+    """Worker threads for the adjacency build: one per core."""
+    import os
+
+    return os.cpu_count() or 1
+
+
+def _map_chunks(fn, n: int, workers: int) -> list:
+    """
+    Apply fn to index chunks covering range(n), returning results in order.
+
+    Shapely's vectorised functions release the GIL inside GEOS, so threads
+    run them in parallel without copying geometries to other processes.
+    One worker runs everything in this thread, as a single chunk.
+    """
+    if workers <= 1 or n == 0:
+        return [fn(np.arange(n))]
+    from concurrent.futures import ThreadPoolExecutor
+
+    # Several chunks per worker, so a slow chunk does not leave cores idle.
+    chunks = np.array_split(np.arange(n), min(n, workers * 8))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return list(ex.map(fn, chunks))
+
+
+def _shared_boundaries(boundaries: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """
+    The shared boundary of each pair (boundaries[a[i]], boundaries[b[i]]).
+
+    The intersection comes back as one 2-point segment per vertex pair, so
+    the segments are joined into whole lines, letting the renderer smooth
+    them. A border that touches at a point only merges to nothing: it is
+    kept unmerged, since every edge counts toward the width percentiles.
+    A pair whose intersection GEOS rejects gives None.
+    """
+    import shapely
+    from shapely.errors import GEOSException
+
+    try:
+        shared = shapely.intersection(boundaries[a], boundaries[b])
+    except GEOSException:
+        # One bad pair fails the whole call; redo the chunk pair by pair.
+        shared = np.empty(len(a), dtype=object)
+        for i, (x, y) in enumerate(zip(a, b)):
+            try:
+                shared[i] = shapely.intersection(boundaries[x], boundaries[y])
+            except GEOSException:
+                shared[i] = None
+    merged = shapely.line_merge(shared)
+    use_merged = ~shapely.is_missing(merged) & ~shapely.is_empty(merged)
+    return np.where(use_merged, merged, shared)
+
+
 def build_adjacency(
     catchments: "gpd.GeoDataFrame",
     comid_to_idx: dict[int, int],
     net: dict,
+    workers: int | None = None,
 ) -> list[AdjEdge]:
     """
     Build the list of adjacent catchment pairs with shared boundary geometry
@@ -46,80 +101,62 @@ def build_adjacency(
 
     Parameters
     ----------
-    catchments        : GeoDataFrame with featureid (int) and geometry columns
+    catchments        : GeoDataFrame with featureid (int) and geometry columns;
+                        featureids are assumed unique
     comid_to_idx      : comid → network index mapping (from build_network)
     net               : network dict (from build_network)
+    workers           : threads for the spatial query and the intersections
+                        (default: one per core; 1 runs serially)
 
     Returns
     -------
-    list of AdjEdge
+    list of AdjEdge, ordered by (comid_a, comid_b)
     """
-    import geopandas as gpd
     import shapely
-    from shapely.errors import TopologicalError
     from .network import river_distance
 
+    if workers is None:
+        workers = default_workers()
+
     # ── Filter catchments to those in the network ─────────────────────────
-    cat = catchments.copy()
-    cat = cat[cat["featureid"].isin(comid_to_idx)].reset_index(drop=True)
-    # Keep integer positional index for sjoin (avoids duplicate-column error)
+    cat = catchments[catchments["featureid"].isin(comid_to_idx)]
+    fids = cat["featureid"].to_numpy().astype(np.int64)
+    geoms = cat.geometry.to_numpy()
 
-    # ── Geometry lookup by featureid ──────────────────────────────────────
-    fid_to_geom = dict(zip(cat["featureid"].astype(int), cat["geometry"]))
+    # ── Spatial query: pairs that touch (share a boundary) ────────────────
+    print(f"  Finding touching catchments ({workers} worker{'s' if workers != 1 else ''}) …",
+          flush=True)
+    tree = shapely.STRtree(geoms)
 
-    # ── Spatial join: find pairs that touch (share a boundary) ────────────
-    print("  Running spatial join …", flush=True)
-    joined = gpd.sjoin(cat, cat, predicate="touches", how="inner")
+    def _touching(rows):
+        q, t = tree.query(geoms[rows], predicate="touches")
+        return rows[q], t
 
-    # After sjoin: left featureid in "featureid", right in "featureid_right"
-    # The index is the left row's positional index (integer)
-    joined = joined.reset_index(drop=True)
-    joined = joined.rename(
-        columns={"featureid_left": "fid_left", "featureid_right": "fid_right"}
-    )
+    found = _map_chunks(_touching, len(geoms), workers)
+    left = np.concatenate([f[0] for f in found])
+    right = np.concatenate([f[1] for f in found])
 
-    # De-duplicate: keep only left < right
-    joined = joined[joined["fid_left"] < joined["fid_right"]].copy()
-    joined = joined.drop_duplicates(subset=["fid_left", "fid_right"])
-    joined = joined.reset_index(drop=True)
+    # Each pair is found from both sides: keep the one with the lower comid
+    # on the left, in a fixed order whatever the worker count.
+    keep = fids[left] < fids[right]
+    left, right = left[keep], right[keep]
+    order = np.lexsort((fids[right], fids[left]))
+    left, right = left[order], right[order]
+    print(f"  Found {len(left)} adjacent pairs.", flush=True)
 
-    print(f"  Found {len(joined)} adjacent pairs.", flush=True)
+    # ── Shared boundary geometry ──────────────────────────────────────────
+    boundaries = shapely.boundary(geoms)
+    shared = np.concatenate(_map_chunks(
+        lambda p: _shared_boundaries(boundaries, left[p], right[p]),
+        len(left), workers,
+    )) if len(left) else np.empty(0, dtype=object)
 
     # ── Build adjacency edges ─────────────────────────────────────────────
     edges: list[AdjEdge] = []
-
-    for row in joined.itertuples(index=False):
-        fid_a = int(row.fid_left)
-        fid_b = int(row.fid_right)
-
-        geom_a = fid_to_geom.get(fid_a)
-        geom_b = fid_to_geom.get(fid_b)
-        if geom_a is None or geom_b is None:
-            continue
-
-        # Shared boundary geometry
-        try:
-            shared = geom_a.boundary.intersection(geom_b.boundary)
-        except TopologicalError:
-            continue
-        if shared is None or shared.is_empty:
-            continue
-        # The intersection comes back as one 2-point segment per vertex
-        # pair; join them into whole lines so the renderer can smooth them.
-        # A border that touches at a point only merges to nothing: keep it,
-        # since every edge counts toward the width percentiles.
-        merged = shapely.line_merge(shared)
-        if not merged.is_empty:
-            shared = merged
-
-        # River distance
-        idx_a = comid_to_idx.get(fid_a)
-        idx_b = comid_to_idx.get(fid_b)
-        if idx_a is None or idx_b is None:
-            continue
-        rdist = river_distance(idx_a, idx_b, net)
-
-        edges.append(AdjEdge(comid_a=fid_a, comid_b=fid_b, geom=shared, river_dist=rdist))
+    for i in np.flatnonzero(~shapely.is_missing(shared) & ~shapely.is_empty(shared)):
+        fid_a, fid_b = int(fids[left[i]]), int(fids[right[i]])
+        rdist = river_distance(comid_to_idx[fid_a], comid_to_idx[fid_b], net)
+        edges.append(AdjEdge(comid_a=fid_a, comid_b=fid_b, geom=shared[i], river_dist=rdist))
 
     print(f"  Built {len(edges)} adjacency edges.", flush=True)
     return edges

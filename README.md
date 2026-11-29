@@ -128,6 +128,7 @@ watershed-mapper render DATA_DIR [OPTIONS]
 | `--bbox W S E N` | — | Render only this WGS-84 box (same form as `fetch --bbox`). Line-width defaults are recomputed from the edges in view, so a crop shows finer structure rather than magnifying the full map |
 | `--crs CRS` | auto | Rendering projection, as an EPSG code or PROJ string. Default: Albers Equal Area centred on the data (or the `--bbox` view), so north is up |
 | `--no-attach-sinks` | off | Draw interior sinks as separate watersheds, ringed at full weight, instead of joining each to the nearest outside reach (see [Interior sinks](#interior-sinks)) |
+| `--workers N` | one per core | Threads for building the adjacency graph; 1 runs serially |
 | `--no-cache` | off | Rebuild the adjacency graph even when a valid cache exists |
 | `--verbose`, `-v` | off | Print per-phase timing and the data bounds to stderr. The bounds line is in the form `--bbox` takes, so it can be copied and tweaked |
 

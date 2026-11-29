@@ -30,6 +30,14 @@ def _parse_bbox(raw: list[str] | None) -> tuple[float, float, float, float] | No
     return tuple(parts)
 
 
+def _positive_int(raw: str) -> int:
+    """argparse type: an integer of at least 1."""
+    n = int(raw)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {n}")
+    return n
+
+
 def _parse_crs(raw: str | None) -> str | None:
     """Check a --crs argument is something pyproj understands; exit if not."""
     if raw is None:
@@ -107,6 +115,7 @@ def cmd_render(args: argparse.Namespace) -> None:
                     catchments=catchments,
                     comid_to_idx=net["comid_to_idx"],
                     net=net,
+                    workers=args.workers,
                 )
             if edges:
                 with phase("adjacency cache write", v):
@@ -316,6 +325,13 @@ def main() -> None:
             "Draw interior sinks (reaches NHDPlus marks terminal, away from "
             "the sea) as separate watersheds, instead of joining each to the "
             "nearest reach outside it with the straight-line gap added"
+        ),
+    )
+    rend_p.add_argument(
+        "--workers", type=_positive_int, default=None, metavar="N",
+        help=(
+            "Threads for building the adjacency graph "
+            "(default: one per core; 1 runs serially)"
         ),
     )
     rend_p.add_argument(

@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 37 · Schema: v1
+Prefix: WSHED · Next ID: 38 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -261,7 +261,7 @@ the data extent would support Alaska, Canada, and international data.
 
 ## [WSHED-18] Parallelise the adjacency loop
 
-- **Status:** ready
+- **Status:** done
 - **Priority:** P3
 - **Size:** session
 - **Depends on:** none
@@ -272,9 +272,23 @@ for large regions. It is embarrassingly parallel and could be distributed
 across cores with `multiprocessing` or `joblib`.
 
 ### Acceptance criteria
-- [ ] The intersection loop runs across multiple cores
-- [ ] Output is identical to the serial path on the same input
-- [ ] Worker count is configurable, and 1 worker reproduces the serial path
+- [x] The intersection loop runs across multiple cores
+- [x] Output is identical to the serial path on the same input
+- [x] Worker count is configurable, and 1 worker reproduces the serial path
+
+### Notes
+- 2026-11-28: done with threads, not processes: shapely 2's vectorised
+  functions release the GIL inside GEOS, so a `ThreadPoolExecutor` over
+  index chunks scales without pickling geometries. The `touches` query
+  (`STRtree`, replacing `gpd.sjoin`) was as slow as the intersections and is
+  threaded the same way. `render --workers N`, default one per core.
+- 2026-11-28: Columbia adjacency build 12.6 s → 3.3 s at 8 workers (10.1 s at
+  1; the M1 has 4 performance and 4 efficiency cores); uncached render
+  ~26 s → 9 s. Against the old serial code on Columbia and Cincinnati: same
+  pairs, `equals_exact` geometries and equal distances, at 1 and 8 workers.
+  Edges are now sorted by (comid_a, comid_b) rather than in sjoin order, so
+  translucent lines stack in a different order: up to 3/255 in 14,043 pixels.
+  1- and 8-worker renders are byte-identical.
 
 ## [WSHED-19] Lazy geometry projection
 
@@ -916,3 +930,29 @@ can still show.
 ### Acceptance criteria
 - [x] No water or flowline is drawn outside the land plus the fetch box
 - [x] Open water inside the box between catchments (Puget Sound) is kept
+
+## [WSHED-37] Adjacency cache key ignores the code that shapes the edge set
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** data, bug
+- **Related:** WSHED-3
+
+The edge cache (`adjacency.cache_key`) hashes only `flowlines.gpkg`,
+`catchments.gpkg` and `CACHE_VERSION`. Which catchments become edges also
+depends on code: `build_adjacency` keeps only catchments in the network
+(`comid_to_idx`), and `build_network` has changed since (WSHED-28, WSHED-29).
+Nothing bumped the version, so an old cache kept serving a stale edge set.
+Found 2026-11-28 during WSHED-27: the v2 Columbia cache had 96,324 edges, a
+fresh build 96,659. Raised with Jack, who asked for this item.
+
+Options: hash the source of `adjacency.py` and `network.py` into the key
+(rebuilds on any edit, even a comment), or store the set of network comids
+the cache was built from and rebuild when it differs (exact, tied to the
+data rather than the code).
+
+### Acceptance criteria
+- [ ] A change to which catchments are in the network invalidates the cache
+- [ ] An unchanged rerun still reuses the cache
