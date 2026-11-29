@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 40 · Schema: v1
+Prefix: WSHED · Next ID: 44 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -861,6 +861,11 @@ default does not overwrite. Raised by Jack during repo-docs (2026-10-31).
 - [ ] A default `render` writes into an ignored directory and changes no tracked file
 - [ ] The README example image is not overwritten by a default render
 
+### Notes
+- 2026-11-29: untracked renders in the repo root now: `cincinnati.png`,
+  `pnw.png`–`pnw5.png`, `puget.png`, `puget-lin.png`, `puget-log.png`,
+  `rainier.png`, `wa.png` (the `temp*.png` files are already ignored).
+
 ## [WSHED-34] Spike: which real sinks to show, and a simpler attachment rule
 
 - **Status:** question
@@ -868,7 +873,7 @@ default does not overwrite. Raised by Jack during repo-docs (2026-10-31).
 - **Size:** session
 - **Depends on:** none
 - **Tags:** algorithm, data, exploration
-- **Related:** WSHED-29, WSHED-35
+- **Related:** WSHED-29, WSHED-35, WSHED-40
 
 WSHED-29 attaches every interior sink to the nearest outside reach. Before
 pulling in other data to tell real closed basins apart (WSHED-35), find the
@@ -890,6 +895,19 @@ look now.
 
 Output: a recommendation (keep attach-all, adopt the simpler rule, or go
 on to WSHED-35), with comparison renders, and revisions to WSHED-35.
+
+### Notes
+- 2026-11-29: a real closed-basin test case inside Washington: the Grand
+  Coulee and Channeled Scablands around Banks Lake (`data/washington`,
+  `render --bbox -119.75 47.2 -118.6 48.1`), with about 21 attached sinks in
+  that view. The Lower Grand Coulee lakes (sink 23096902, 44 reaches, near
+  Lake Lenore) are attached to Rattlesnake Creek 3.7 km to the west, across
+  a ridge, instead of the Crab Creek side, leaving a heavy border that ends
+  where the sink's tree does. NHDPlus's own `totdasqkm` for that reach is
+  192,787 km², roughly the Columbia above Grand Coulee, so its accumulation
+  routes the river through Banks Lake into the Lower Coulee, contrary to the
+  `tocomid` topology. Soap Lake's basin is a no-flowline catchment (-81506),
+  which WSHED-40 currently drops.
 
 ## [WSHED-35] Use outside data to tell real closed basins from false sinks
 
@@ -974,7 +992,7 @@ data rather than the code).
 - **Size:** quick
 - **Depends on:** none
 - **Tags:** rendering, cli
-- **Related:** WSHED-24, WSHED-36
+- **Related:** WSHED-24, WSHED-36, WSHED-43
 
 Without `--bbox`, `render` sizes the view and centres the projection on the
 catchments' bounds. A bbox fetch keeps every catchment touching the box,
@@ -1020,3 +1038,111 @@ Jack labelled variants.
 - [ ] A large render can be made to look like an enlarged default-size one
   without hand-tuning each width option
 - [ ] Default-size renders are unchanged
+
+## [WSHED-40] Catchments with no flowline are dropped, cutting heavy borders short
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** algorithm, bug
+- **Related:** WSHED-29, WSHED-34
+
+`build_adjacency` keeps only catchments whose featureid is a reach in the
+network. NHDPlus also has catchments with a negative featureid and no
+flowline: land that drains nowhere, such as closed depressions. These are
+dropped entirely, so none of their borders is drawn: a heavy border between
+two network catchments stops dead where it reaches one, and the catchment's
+own outline is missing.
+
+Found 2026-11-29 on `data/washington` around Banks Lake (`render --bbox
+-119.75 47.2 -118.6 48.1`), raised by Jack. With `--no-attach-sinks`, 9 of the
+11 places where a heavy line stops abruptly in that view are at such a
+catchment, among them a large one west of Banks Lake (-81690) and Soap
+Lake's basin (-81506). Washington has 186 of them (0.3% of catchments),
+mostly in the dry interior.
+
+Options: include them as trees of their own (their borders `inf`, drawn at
+full weight, as other closed basins are with `--no-attach-sinks`), or attach
+each to a neighbour as WSHED-29 attaches sinks; the second is the same
+question WSHED-34 asks about closed basins.
+
+### Acceptance criteria
+- [ ] Borders of no-flowline catchments are drawn
+- [ ] Their weight follows a stated rule, chosen with Jack
+
+## [WSHED-41] River distance across divergences (split rivers and canals)
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** unknown
+- **Depends on:** none
+- **Tags:** algorithm
+- **Related:** WSHED-40
+
+The network gives each reach one downstream, NHDPlus's main path, so where
+water splits the minor branch (`divergence = 2`) has nothing flowing into
+it. Catchments on the two branches meet only far downstream, even though a
+drawn flowline joins them, and their border is heavy.
+
+Found 2026-11-29 below Banks Lake, raised by Jack: the water divides at the
+Main Canal; the main branch continues as canal reach 23095888, while the
+minor branch, connector 24964139, is drawn crossing a 324 km border between
+its own catchment and 23095888's. Canals themselves are followed as
+drainage when they are the main path.
+
+A strict tree cannot express a split. One approach: measure distance both
+through the tree and through each split point (from one catchment up to the
+split and down the other branch), and take the shorter. How common
+divergences are, and how often they put a flowline across a heavy border,
+is not yet measured.
+
+## [WSHED-42] `fetch` should not need a region when the data is cached
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** fetch, cli
+- **Related:** WSHED-43
+
+Re-running `fetch` on an older data directory adds what is missing
+(`areas.gpkg`, `downstream.csv`, the sink columns) from what is already
+there, and ignores the region. The CLI still requires `--huc` or `--bbox`,
+so upgrading meant passing a dummy one (`fetch --bbox 0 0 1 1 --output
+data/X`, used on `data/columbia` and `data/cincinnati` for WSHED-28/29).
+Noted 2026-11-28, added to the backlog 2026-11-29 at Jack's request.
+
+The region could be optional when the core GeoPackages exist. `areas.gpkg`
+is still fetched by region when missing, so a cached directory without it
+needs the region from somewhere: the stored region of WSHED-43, or an error
+asking for one.
+
+### Acceptance criteria
+- [ ] `fetch --output DIR` on a fully fetched directory upgrades it with no
+  region argument
+- [ ] With nothing cached, `fetch` still requires `--huc` or `--bbox`
+
+## [WSHED-43] Store the fetch region with the data
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** quick
+- **Depends on:** none
+- **Tags:** fetch, data
+- **Related:** WSHED-36, WSHED-38, WSHED-42
+
+The region a directory was fetched with is not saved. `render.fetch_box()`
+recovers a box from the catchments for the water clip (WSHED-36): exact for
+a bbox fetch on the data tried, but only a bounding box around the HUC for a
+HUC fetch, so water just outside an irregular HUC can still show. Writing
+the region (the bbox, or the HUC code and its polygon) beside the
+GeoPackages would make the clip exact for HUC fetches, give WSHED-38 its
+default view directly, and let WSHED-42 re-fetch a missing layer without a
+region argument. Data fetched before the change keeps the recovered box.
+Noted 2026-11-28, added to the backlog 2026-11-29 at Jack's request.
+
+### Acceptance criteria
+- [ ] `fetch` writes the region it was given into the data directory
+- [ ] `render` uses the stored region when present and recovers the box as
+  now when it is not
