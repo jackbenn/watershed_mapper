@@ -65,7 +65,7 @@ There are no tests yet (WSHED-32 in `BACKLOG.md`).
 
 - **The data.** `fetch` downloads NHDPlus from USGS web services through
   `pynhd`, so it needs the network. It writes GeoPackages to the `--output`
-  directory (`data/` by default), with `downstream.csv` beside them, and
+  directory (`data/` by default), with `downstream.csv` and `forks.csv` beside them, and
   `render` caches the adjacency graph there as `adjacency.pkl`. All are
   ignored by git. `render` needs nothing outside that directory.
 - **pynhd's download cache.** The first `fetch` creates `cache/` in the
@@ -83,8 +83,8 @@ Download and cache NHDPlus flowlines, catchments, waterbodies, and water
 area polygons (sea, bays, wide rivers) for a region. Data is written to
 GeoPackage files; subsequent runs skip the download. Running the same `fetch`
 again on a directory from an older version adds only what is missing: the
-`areas.gpkg` file, `downstream.csv`, and the sink attributes in
-`flowlines.gpkg` (the last two from the cached VAA, so no new download).
+`areas.gpkg` file, `downstream.csv`, `forks.csv`, and the sink attributes in
+`flowlines.gpkg` (all but the first from the cached VAA, so no new download).
 
 ```bash
 watershed-mapper fetch (--huc HUC | --bbox LON_MIN LAT_MIN LON_MAX LAT_MAX) [--output DIR]
@@ -180,7 +180,8 @@ reach that is an ancestor of both A and B. This equals the total river distance
 you would travel going downstream from A to the confluence, then back upstream
 to B.
 
-Catchments in different watersheds have `river_distance = ∞`.
+Catchments in different watersheds have `river_distance = ∞`, unless a fork
+or shoreline link joins them (see [Forks and canals](#forks-and-canals)).
 
 ### Rivers leaving the box
 
@@ -222,6 +223,31 @@ really go (see [Rivers leaving the box](#rivers-leaving-the-box)). `-v` lists ev
 
 Making these borders finite shifts the percentile-based threshold, so a map
 with many sinks lightens slightly overall.
+
+### Forks and canals
+
+The comid/tocomid tree gives each reach one downstream reach, so where water
+splits (a river braid, a delta, a tidal strait like Hell Gate, a canal
+leaving a river) NHDPlus keeps the main branch and the minor branch gets no
+upstream at all. `fetch` saves the missing links, each minor branch with the
+reaches flowing into its fork, in `forks.csv`.
+
+River distance follows the water: two routes, each going only downstream,
+to a point where they meet. At a fork a route may take either branch, but no
+route goes back upstream, so the shorter of the tree distance and a route
+through one fork is used. Canals count as drainage in the direction NHDPlus
+says they flow, which on the Erie Canal matches the locks. A canal summit,
+where water leaves both ways, needs no special case: water from either side
+never meets, so it stays a divide. Water upstream of the summit is close to
+both sides, which is true.
+
+NHDPlus's shoreline chains are one-way too, and a chain round an island can
+end against another without being joined. Where one chain's last reach ends
+at the start of another `Coastline` reach, the two are linked both ways,
+since the sea has no downstream.
+
+A link that would shorten distances by less than 5 km (most braids) is
+skipped. Only one link is used per distance.
 
 LCA is computed with binary lifting (O(n log n) preprocessing, O(log n) per
 query).

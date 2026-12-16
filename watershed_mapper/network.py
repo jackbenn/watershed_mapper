@@ -12,6 +12,21 @@ River distance formula (same as raster pipeline):
 
 where dist_to_outlet[i] is the cumulative downstream length (km) from reach i
 to its outlet.
+
+Water links (WSHED-41)
+----------------------
+The tree leaves out two kinds of connection: the minor branch of a fork has
+no upstream, and NHDPlus's shoreline chains can end against one another
+(round an island) without being joined. These are added as links, and the
+river distance becomes the shorter of the tree distance and a route through
+one link.
+
+River distance follows the water: two routes, each going downstream, to a
+point where they meet. A fork link is one way, from each reach flowing into
+the fork onto its minor branch, so water above a fork can go either way but
+water below it cannot come back. A canal summit, where the water leaves in
+both directions, is then a divide on its own. Shoreline links go both ways,
+since the sea has no downstream. Only one link is used per distance.
 """
 
 from __future__ import annotations
@@ -246,10 +261,114 @@ def find_sink_attachments(
     }
 
 
+MIN_GAIN_KM = 5.0
+
+
+def _ends(g):
+    """First and last coordinates of a (multi)linestring."""
+    gs = list(g.geoms) if g.geom_type.startswith("Multi") else [g]
+    return gs[0].coords[0], gs[-1].coords[-1]
+
+
+def find_links(
+    flowlines: "gpd.GeoDataFrame",
+    forks: "Optional[pd.DataFrame]",
+    net: dict,
+) -> dict:
+    """
+    The water links the tree leaves out (see the module docstring).
+
+    Fork links run from each reach f flowing into a fork to the fork's minor
+    branch m, with f's length (the tree charges f's length to reach the main
+    branch too). Shoreline links join a Coastline chain's last reach to a
+    Coastline reach starting where it ends, with that reach's length.
+
+    A link (a, b, w) can shorten a distance by at most tree(a, b) − w, so
+    links that would save less than MIN_GAIN_KM are dropped: most forks are
+    braids that rejoin within a few km.
+
+    Returns dict with keys:
+        reg      : dict[int, list[(int, float)]] — for each reach where a
+                   route may take a link, the (far end, length) pairs
+        nxt      : int64 array — the nearest reach at or downstream of each
+                   reach that is in reg, or -1
+        forks    : int — fork links kept
+        coast    : int — shoreline links kept
+        dropped  : int — links dropped as saving under MIN_GAIN_KM
+    """
+    c2i, parent, dist = net["comid_to_idx"], net["parent"], net["dist_to_outlet"]
+    n = len(parent)
+    length = np.zeros(n)
+    child = parent >= 0
+    length[child] = dist[child] - dist[parent[child]]
+    roots = np.flatnonzero(~child)
+    n_drawn = net["n_drawn"]
+    fl_len = flowlines["lengthkm"].to_numpy(dtype=np.float64)
+    length[roots[roots < n_drawn]] = np.nan_to_num(fl_len[roots[roots < n_drawn]])
+
+    one_way: list[tuple[int, int, float]] = []
+    if forks is not None and len(forks):
+        for m, f in zip(forks["comid"], forks["upcomid"]):
+            m, f = c2i.get(int(m)), c2i.get(int(f))
+            if m is not None and f is not None and m != f:
+                one_way.append((f, m, length[f]))
+
+    two_way: list[tuple[int, int, float]] = []
+    if "ftype" in flowlines.columns:
+        coast = np.flatnonzero(flowlines["ftype"].fillna("").to_numpy().astype(str) == "Coastline")
+        geoms = flowlines.geometry.to_numpy()
+        nd = 5 if flowlines.crs is None or flowlines.crs.is_geographic else 0
+
+        def _key(pt):
+            return (round(pt[0], nd), round(pt[1], nd))
+
+        starts: dict[tuple, list[int]] = {}
+        for i in coast:
+            starts.setdefault(_key(_ends(geoms[i])[0]), []).append(int(i))
+        for i in coast:
+            if parent[i] >= 0:
+                continue
+            for h in starts.get(_key(_ends(geoms[i])[1]), []):
+                if h != i:
+                    two_way.append((int(i), h, length[h]))
+
+    links = one_way + two_way
+    keep = np.ones(len(links), dtype=bool)
+    if links:
+        a = np.array([l[0] for l in links])
+        b = np.array([l[1] for l in links])
+        w = np.array([l[2] for l in links])
+        keep = tree_distances(a, b, net) - w >= MIN_GAIN_KM
+
+    reg: dict[int, list[tuple[int, float]]] = {}
+    for k, (a, b, w) in enumerate(links):
+        if not keep[k]:
+            continue
+        reg.setdefault(a, []).append((b, w))
+        if k >= len(one_way):
+            reg.setdefault(b, []).append((a, w))
+
+    # Nearest registered reach at or below each reach, in order of hop depth.
+    nxt = np.full(n, -1, dtype=np.int64)
+    depth = net["tree_hop_depth"]
+    for i in np.argsort(depth, kind="stable"):
+        if depth[i] < 0:
+            continue
+        nxt[i] = i if i in reg else (nxt[parent[i]] if parent[i] >= 0 else -1)
+
+    n_fork = int(keep[:len(one_way)].sum())
+    return {
+        "reg": reg, "nxt": nxt, "forks": n_fork,
+        "coast": int(keep[len(one_way):].sum()),
+        "dropped": int((~keep).sum()),
+    }
+
+
 def build_network(
     flowlines: "gpd.GeoDataFrame",
     attach_sinks: bool = True,
     downstream: "Optional[pd.DataFrame]" = None,
+    forks: "Optional[pd.DataFrame]" = None,
 ) -> dict:
     """
     Build the reach tree from NHDPlus flowline topology.
@@ -265,6 +384,9 @@ def build_network(
                    continue rivers leaving the box to their real terminals
                    (WSHED-28). Reaches it adds come after the flowlines in
                    index order, have no geometry and are never drawn.
+    forks        : rows (comid, upcomid) from forks.csv: each minor branch
+                   of a fork and a reach flowing into it (WSHED-41). Without
+                   it only shoreline links are added.
 
     Returns
     -------
@@ -280,6 +402,7 @@ def build_network(
         sinks         : dict from find_sink_attachments, or None if not run
         n_drawn       : int — reaches 0..n_drawn-1 are the flowlines; the
                         rest come from downstream
+        links         : dict from find_links
     """
     # ── Index mapping ─────────────────────────────────────────────────────
     comids = flowlines["comid"].to_numpy(dtype=np.int64)
@@ -328,7 +451,7 @@ def build_network(
     # ── LCA table ─────────────────────────────────────────────────────────
     anc, LOG = build_lca_table(parent, tree_hop_depth)
 
-    return {
+    net = {
         "comid_to_idx":   comid_to_idx,
         "idx_to_comid":   idx_to_comid,
         "parent":         parent,
@@ -340,24 +463,85 @@ def build_network(
         "sinks":          sinks,
         "n_drawn":        n_drawn,
     }
+    net["links"] = find_links(flowlines, forks, net)
+    return net
+
+
+def _lca_many(u: np.ndarray, v: np.ndarray, net: dict) -> np.ndarray:
+    """_lca over arrays of pairs (each pair in one watershed tree)."""
+    anc, depth, LOG = net["anc"], net["tree_hop_depth"], net["LOG"]
+    u, v = u.astype(np.int64), v.astype(np.int64)
+    swap = depth[u] < depth[v]
+    u, v = np.where(swap, v, u), np.where(swap, u, v)
+    diff = depth[u] - depth[v]
+    for k in range(LOG):
+        m = ((diff >> k) & 1).astype(bool)
+        u[m] = anc[k, u[m]]
+    for k in range(LOG - 1, -1, -1):
+        au, av = anc[k, u], anc[k, v]
+        m = au != av
+        u[m], v[m] = au[m], av[m]
+    return np.where(u == v, u, anc[0, u])
+
+
+def tree_distances(a: np.ndarray, b: np.ndarray, net: dict) -> np.ndarray:
+    """Distance (km) through the tree alone for each pair; inf across watersheds."""
+    a, b = np.asarray(a, dtype=np.int64), np.asarray(b, dtype=np.int64)
+    dist, ws = net["dist_to_outlet"], net["watershed"]
+    d = np.full(len(a), np.inf)
+    same = ws[a] == ws[b]
+    if same.any():
+        aa, bb = a[same], b[same]
+        d[same] = dist[aa] + dist[bb] - 2.0 * dist[_lca_many(aa, bb, net)]
+    return d
+
+
+def river_distances(a: np.ndarray, b: np.ndarray, net: dict) -> np.ndarray:
+    """
+    River distance (km) for each pair of reach indices: the tree distance,
+    or a route through one water link if that is shorter (see the module
+    docstring). inf if no route joins them.
+    """
+    a, b = np.asarray(a, dtype=np.int64), np.asarray(b, dtype=np.int64)
+    best = tree_distances(a, b, net)
+    links = net.get("links")
+    if not links or not links["reg"] or not len(a):
+        return best
+
+    reg, nxt = links["reg"], links["nxt"]
+    dist, parent, ws = net["dist_to_outlet"], net["parent"], net["watershed"]
+    rows, far, ends, cost = [], [], [], []
+    for us, vs in ((a, b), (b, a)):
+        # Walk each route downstream past the reaches where it may take a
+        # link, while the distance so far is still under the best found.
+        e = nxt[us]
+        live = np.flatnonzero((e >= 0) & (dist[us] - dist[np.maximum(e, 0)] < best))
+        for r in live:
+            u, v, x = int(us[r]), int(vs[r]), int(e[r])
+            while x >= 0:
+                du = dist[u] - dist[x]
+                if du >= best[r]:
+                    break
+                for o, w in reg[x]:
+                    # A tree distance is never less than the difference in
+                    # distance to the outlet.
+                    if ws[o] == ws[v] and du + w + abs(dist[o] - dist[v]) < best[r]:
+                        rows.append(r); far.append(o); ends.append(v); cost.append(du + w)
+                p = parent[x]
+                x = int(nxt[p]) if p >= 0 else -1
+    if rows:
+        via = np.asarray(cost) + tree_distances(np.asarray(far), np.asarray(ends), net)
+        np.minimum.at(best, np.asarray(rows), via)
+    return best
 
 
 def river_distance(a: int, b: int, net: dict) -> float:
     """
-    River distance (km) between reaches at indices a and b.
-
-    Returns inf if the reaches are in different watersheds (different outlets),
-    which causes them to be rendered as watershed-boundary lines.
+    River distance (km) between reaches at indices a and b; see
+    river_distances. inf (drawn as a full-width divide) if no route joins
+    them.
     """
-    if net["watershed"][a] != net["watershed"][b]:
-        return float("inf")
-
-    lca = _lca(a, b, net["anc"], net["tree_hop_depth"], net["LOG"])
-    return (
-        net["dist_to_outlet"][a]
-        + net["dist_to_outlet"][b]
-        - 2.0 * net["dist_to_outlet"][lca]
-    )
+    return float(river_distances(np.array([a]), np.array([b]), net)[0])
 
 
 def print_stats(net: dict) -> None:
@@ -374,3 +558,10 @@ def print_stats(net: dict) -> None:
         f"max hop-depth {max_depth}, LOG={net['LOG']}",
         file=sys.stderr,
     )
+    links = net.get("links")
+    if links:
+        print(
+            f"Links: {links['forks']} fork branches, {links['coast']} shoreline joins "
+            f"({links['dropped']} saving under {MIN_GAIN_KM:g} km dropped)",
+            file=sys.stderr,
+        )

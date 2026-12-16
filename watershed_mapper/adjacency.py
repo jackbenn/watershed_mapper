@@ -9,7 +9,7 @@ Steps
 2. Keep each pair once, with the lower comid on the left.
 3. Extract shared boundary geometry via polygon boundary intersection, and
    merge its segments into whole lines.
-4. Compute river_distance for each pair.
+4. Compute the river distance for each pair.
 
 Waterbodies play no part here: borders running into a lake are kept whole,
 and the renderer's lake fill, drawn over the lines, hides the part in water.
@@ -135,7 +135,7 @@ def build_adjacency(
     list of AdjEdge, ordered by (comid_a, comid_b)
     """
     import shapely
-    from .network import river_distance
+    from .network import river_distances
 
     if workers is None:
         workers = default_workers()
@@ -177,8 +177,8 @@ def build_adjacency(
     edges: list[AdjEdge] = []
     for i in np.flatnonzero(~shapely.is_missing(shared) & ~shapely.is_empty(shared)):
         fid_a, fid_b = int(fids[left[i]]), int(fids[right[i]])
-        rdist = river_distance(comid_to_idx[fid_a], comid_to_idx[fid_b], net)
-        edges.append(AdjEdge(comid_a=fid_a, comid_b=fid_b, geom=shared[i], river_dist=rdist))
+        edges.append(AdjEdge(comid_a=fid_a, comid_b=fid_b, geom=shared[i], river_dist=np.inf))
+    recompute_distances(edges, net)
 
     print(f"  Built {len(edges)} adjacency edges.", flush=True)
     return edges
@@ -191,11 +191,13 @@ def recompute_distances(edges: list[AdjEdge], net: dict) -> None:
     The cache stores edges keyed on the source files only, so distances that
     depend on render options (sink attachment) must be refreshed on load.
     """
-    from .network import river_distance
+    from .network import river_distances
 
     c2i = net["comid_to_idx"]
-    for e in edges:
-        e.river_dist = river_distance(c2i[e.comid_a], c2i[e.comid_b], net)
+    a = np.fromiter((c2i[e.comid_a] for e in edges), dtype=np.int64, count=len(edges))
+    b = np.fromiter((c2i[e.comid_b] for e in edges), dtype=np.int64, count=len(edges))
+    for e, d in zip(edges, river_distances(a, b, net)):
+        e.river_dist = float(d)
 
 
 # ── Convenience: distance array for rendering ─────────────────────────────────

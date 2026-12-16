@@ -17,6 +17,9 @@ downstream.csv    — where rivers leaving the box go: rows of comid, tocomid,
                     for the reaches inside the box, which flowlines.gpkg has)
 areas.gpkg        — NHDArea water polygons (sea, bays, wide rivers) with
                     ftype, fcode, areasqkm
+forks.csv         — the water links the comid/tocomid tree leaves out: rows of
+                    comid, upcomid, one per minor branch of a fork (VAA
+                    divergence = 2) and reach flowing into that fork (WSHED-41)
 
 Running `fetch` again on an older directory adds whatever is missing: areas.gpkg,
 downstream.csv, and the sink columns in flowlines.gpkg (the last two from
@@ -82,6 +85,7 @@ def fetch_region(
         print(f"Cache found in {output_dir!r}; skipping download.", file=sys.stderr)
         _upgrade_flowlines(fl_path, pynhd)
         _upgrade_downstream(output_dir, pynhd)
+        _upgrade_forks(output_dir, pynhd)
         return
 
     # ── Fetch the main layers ─────────────────────────────────────────────
@@ -108,7 +112,9 @@ def fetch_region(
     flowlines = _add_sink_attrs(flowlines, vaa)
 
     # ── Write GeoPackages ─────────────────────────────────────────────────
-    _write_downstream(output_dir, _downstream_reaches(flowlines, vaa))
+    downstream = _downstream_reaches(flowlines, vaa)
+    _write_downstream(output_dir, downstream)
+    _write_forks(output_dir, _fork_links(_all_comids(flowlines, downstream), vaa))
     flowlines.to_file(fl_path,   driver="GPKG")
     catchments.to_file(cat_path, driver="GPKG")
     waterbodies.to_file(wb_path, driver="GPKG")
@@ -317,6 +323,69 @@ def load_downstream(output_dir: str) -> "Optional[pd.DataFrame]":
     if not os.path.exists(path):
         return None
     return pd.read_csv(path, dtype={"comid": "int64", "tocomid": "int64", "lengthkm": "float64"})
+
+
+FORKS_FILENAME = "forks.csv"
+
+
+def _all_comids(flowlines: "gpd.GeoDataFrame", downstream: "Optional[pd.DataFrame]") -> set[int]:
+    """The reaches the network is built from: the flowlines plus the ones traced beyond the box."""
+    have = set(flowlines["comid"].astype(int))
+    if downstream is not None and len(downstream):
+        have |= set(downstream["comid"].astype(int))
+    return have
+
+
+def _fork_links(comids: set[int], vaa) -> "pd.DataFrame":
+    """
+    The links the tocomid tree leaves out at forks (WSHED-41).
+
+    At a fork NHDPlus gives each reach flowing in one tocomid, the main
+    branch (divergence 1); the minor branch (divergence 2) gets no upstream
+    at all. Returns rows (comid, upcomid): each minor branch among `comids`
+    with each reach flowing into its fork, wherever that reach is.
+    """
+    import pandas as pd
+
+    minor = vaa[(vaa["divergence"] == 2) & vaa["comid"].isin(comids)][["comid", "fromnode"]]
+    into = vaa[["comid", "tonode"]].rename(columns={"comid": "upcomid", "tonode": "fromnode"})
+    links = minor.merge(into, on="fromnode")
+    links = links[links["upcomid"] != links["comid"]]
+    return links[["comid", "upcomid"]].astype("int64").drop_duplicates().reset_index(drop=True)
+
+
+def _write_forks(output_dir: str, df: "pd.DataFrame") -> None:
+    path = os.path.join(output_dir, FORKS_FILENAME)
+    tmp = path + ".tmp"
+    df.to_csv(tmp, index=False)
+    os.replace(tmp, path)
+    print(
+        f"  {df['comid'].nunique()} minor branches at forks, "
+        f"{len(df)} links → {path!r}",
+        file=sys.stderr,
+    )
+
+
+def _upgrade_forks(output_dir: str, pynhd) -> None:
+    """Write forks.csv for a data directory from an older version."""
+    import geopandas as gpd
+
+    if os.path.exists(os.path.join(output_dir, FORKS_FILENAME)):
+        return
+    print("Finding forks in NHDPlus VAA …", file=sys.stderr)
+    flowlines = gpd.read_file(os.path.join(output_dir, "flowlines.gpkg"), ignore_geometry=True)
+    comids = _all_comids(flowlines, load_downstream(output_dir))
+    _write_forks(output_dir, _fork_links(comids, pynhd.nhdplus_vaa()))
+
+
+def load_forks(output_dir: str) -> "Optional[pd.DataFrame]":
+    """forks.csv as a DataFrame, or None if this directory predates it."""
+    import pandas as pd
+
+    path = os.path.join(output_dir, FORKS_FILENAME)
+    if not os.path.exists(path):
+        return None
+    return pd.read_csv(path, dtype={"comid": "int64", "upcomid": "int64"})
 
 
 # ── Column normalisation ──────────────────────────────────────────────────────

@@ -65,7 +65,7 @@ def cmd_fetch(args: argparse.Namespace) -> None:
 
 
 def cmd_render(args: argparse.Namespace) -> None:
-    from .fetch import load_cached, load_downstream
+    from .fetch import load_cached, load_downstream, load_forks
     from .network import build_network, print_stats
     from .adjacency import (
         build_adjacency, cache_key, load_edge_cache, save_edge_cache, recompute_distances,
@@ -82,6 +82,7 @@ def cmd_render(args: argparse.Namespace) -> None:
         with phase("load", v):
             flowlines, catchments, waterbodies = load_cached(args.data_dir)
             downstream = load_downstream(args.data_dir)
+            forks = load_forks(args.data_dir)
         data_bounds = lonlat_bounds(catchments)
         if v:
             print_bounds("data", data_bounds)
@@ -94,9 +95,16 @@ def cmd_render(args: argparse.Namespace) -> None:
         with phase("network", v):
             net = build_network(
                 flowlines, attach_sinks=not args.no_attach_sinks, downstream=downstream,
+                forks=forks,
             )
         print_stats(net)
         _report_downstream(net, downstream)
+        if forks is None:
+            print(
+                "Warning: no forks.csv, so water at a fork only follows the main "
+                "branch. Run `watershed-mapper fetch` on this directory again to add it.",
+                file=sys.stderr,
+            )
         _report_sinks(net, args)
 
         edges = None
