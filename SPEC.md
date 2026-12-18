@@ -38,6 +38,7 @@ watershed-mapper render   [OPTIONS] INPUT.txt   # Render a terrain file to PNG
 | `--width PX`            | 800         | Image width in pixels                                    |
 | `--height PX`           | 800         | Image height in pixels                                   |
 | `--line-threshold T`    | auto        | River distance below which lines are invisible (float)   |
+| `--line-top T`          | auto        | River distance drawn at full width (float)                |
 | `--line-scale S`        | auto        | Controls how quickly lines reach full width (float)      |
 | `--line-max-width W`    | 3.0         | Maximum rendered line width in points                    |
 | `--colormap NAME`       | `terrain`   | Matplotlib colormap name for elevation background        |

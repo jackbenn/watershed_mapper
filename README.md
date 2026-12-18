@@ -121,6 +121,7 @@ watershed-mapper render DATA_DIR [OPTIONS]
 | `--height PX` | `1200` | Image height in pixels |
 | `--threshold-pct PCT` | `60` | Percentile of river distances below which borders are invisible. Higher = sparser map; lower = more faint borders, finer detail |
 | `--line-threshold T` | auto | Override threshold with an absolute river distance in km |
+| `--line-top T` | auto | River distance in km drawn at full width, instead of the 99.9th percentile of the view. With `--line-threshold`, fixes the scale so two renders can be compared; `-v` prints both for the current view |
 | `--line-max-width W` | `3.0` | Maximum border line width in points |
 | `--width-exponent E` | `1.5` | Shape of the width curve (see [Line width mapping](#line-width-mapping)). `1` keeps more of the fine divides as faint texture; higher keeps only the main ones |
 | `--flowline-width W` | `0.4` | Stroke width for river flowlines in points; set to `0` to hide them |
@@ -181,7 +182,8 @@ you would travel going downstream from A to the confluence, then back upstream
 to B.
 
 Catchments in different watersheds have `river_distance = ∞`, unless a fork
-or shoreline link joins them (see [Forks and canals](#forks-and-canals)).
+or shoreline link joins them (see [Forks and canals](#forks-and-canals)
+and [The sea](#the-sea)).
 
 ### Rivers leaving the box
 
@@ -247,7 +249,29 @@ at the start of another `Coastline` reach, the two are linked both ways,
 since the sea has no downstream.
 
 A link that would shorten distances by less than 5 km (most braids) is
-skipped. Only one link is used per distance.
+skipped. Only one link is used per distance, except at sea (below).
+
+### The sea
+
+Once water reaches the sea it can travel along it either way. The sea is
+the `Coastline` reaches, the reaches NHDPlus draws through any area polygon
+(a bay, a tidal strait, a wide river) that touches a `SeaOcean` or `BayInlet`
+polygon in `areas.gpkg`, and the shoreline chains' continuation beyond the
+box. In New York that takes in the East and Harlem rivers, the harbour's
+kills and the lower Hudson and Connecticut; NHDPlus has no tidal flag, so a
+big river polygon touching the sea counts whole.
+
+A second route is measured for each border: each side down the tree to where
+it first enters the sea, plus the shortest path between those two points
+over the sea reaches, every reach and link among them taken both ways. The
+river distance is the shorter of this and the route above. In a tree the
+path between two points is unique, so this only matters where links close a
+loop: Flushing Bay and Jamaica Bay in Queens are measured out through Hell
+Gate and the Narrows (about 130–160 km, round Jamaica Bay's shore) instead
+of round Long Island (about 1,250 km). The route still follows water, never
+land, so watersheds either side of an isthmus or a narrow island stay far
+apart. Distances along the shore follow every inlet and wharf NHDPlus draws,
+so they run longer than a boat would go.
 
 LCA is computed with binary lifting (O(n log n) preprocessing, O(log n) per
 query).

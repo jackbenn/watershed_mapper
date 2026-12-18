@@ -27,6 +27,23 @@ the fork onto its minor branch, so water above a fork can go either way but
 water below it cannot come back. A canal summit, where the water leaves in
 both directions, is then a divide on its own. Shoreline links go both ways,
 since the sea has no downstream. Only one link is used per distance.
+
+The sea (WSHED-30)
+------------------
+Once water reaches the sea it can travel either way along it. The sea is the
+set of reaches NHDPlus draws through salt water: Coastline reaches, and the
+ArtificialPaths through any area polygon (a bay, a tidal strait, a wide
+river) that touches a SeaOcean or BayInlet polygon. The East River, the
+Harlem River and the lower Hudson are sea by this rule.
+
+A second route is then measured: each reach down the tree to where it first
+enters the sea, plus the shortest path between those two points over the sea
+reaches, every tree edge and link among them taken both ways. The river
+distance is the shorter of the two routes. In a tree the path between two
+points is unique, so the sea route differs from the tree's only where links
+close a loop: round an island, or out through the Narrows and back in
+through Hell Gate. The sea route still follows water, never land, so
+watersheds either side of an isthmus stay far apart.
 """
 
 from __future__ import annotations
@@ -270,6 +287,46 @@ def _ends(g):
     return gs[0].coords[0], gs[-1].coords[-1]
 
 
+def _reach_lengths(flowlines: "gpd.GeoDataFrame", net: dict) -> np.ndarray:
+    """Each reach's length (km) as the tree charges it, sink gaps included."""
+    parent, dist = net["parent"], net["dist_to_outlet"]
+    length = np.zeros(len(parent))
+    child = parent >= 0
+    length[child] = dist[child] - dist[parent[child]]
+    roots = np.flatnonzero(~child)
+    roots = roots[roots < net["n_drawn"]]
+    fl_len = flowlines["lengthkm"].to_numpy(dtype=np.float64)
+    length[roots] = np.nan_to_num(fl_len[roots])
+    return length
+
+
+def _coast_joins(flowlines: "gpd.GeoDataFrame", parent: np.ndarray) -> list[tuple[int, int]]:
+    """
+    (end, start) pairs: a Coastline chain's last reach and a Coastline reach
+    starting where it ends.
+    """
+    if "ftype" not in flowlines.columns:
+        return []
+    coast = np.flatnonzero(flowlines["ftype"].fillna("").to_numpy().astype(str) == "Coastline")
+    geoms = flowlines.geometry.to_numpy()
+    nd = 5 if flowlines.crs is None or flowlines.crs.is_geographic else 0
+
+    def _key(pt):
+        return (round(pt[0], nd), round(pt[1], nd))
+
+    starts: dict[tuple, list[int]] = {}
+    for i in coast:
+        starts.setdefault(_key(_ends(geoms[i])[0]), []).append(int(i))
+    joins = []
+    for i in coast:
+        if parent[i] >= 0:
+            continue
+        for h in starts.get(_key(_ends(geoms[i])[1]), []):
+            if h != i:
+                joins.append((int(i), h))
+    return joins
+
+
 def find_links(
     flowlines: "gpd.GeoDataFrame",
     forks: "Optional[pd.DataFrame]",
@@ -288,6 +345,9 @@ def find_links(
     braids that rejoin within a few km.
 
     Returns dict with keys:
+        all      : list of (a, b, length) — every link before dropping; the
+                   first n_one_way are fork links, the rest shoreline joins
+        n_one_way: int
         reg      : dict[int, list[(int, float)]] — for each reach where a
                    route may take a link, the (far end, length) pairs
         nxt      : int64 array — the nearest reach at or downstream of each
@@ -296,15 +356,9 @@ def find_links(
         coast    : int — shoreline links kept
         dropped  : int — links dropped as saving under MIN_GAIN_KM
     """
-    c2i, parent, dist = net["comid_to_idx"], net["parent"], net["dist_to_outlet"]
+    c2i, parent = net["comid_to_idx"], net["parent"]
     n = len(parent)
-    length = np.zeros(n)
-    child = parent >= 0
-    length[child] = dist[child] - dist[parent[child]]
-    roots = np.flatnonzero(~child)
-    n_drawn = net["n_drawn"]
-    fl_len = flowlines["lengthkm"].to_numpy(dtype=np.float64)
-    length[roots[roots < n_drawn]] = np.nan_to_num(fl_len[roots[roots < n_drawn]])
+    length = _reach_lengths(flowlines, net)
 
     one_way: list[tuple[int, int, float]] = []
     if forks is not None and len(forks):
@@ -313,24 +367,7 @@ def find_links(
             if m is not None and f is not None and m != f:
                 one_way.append((f, m, length[f]))
 
-    two_way: list[tuple[int, int, float]] = []
-    if "ftype" in flowlines.columns:
-        coast = np.flatnonzero(flowlines["ftype"].fillna("").to_numpy().astype(str) == "Coastline")
-        geoms = flowlines.geometry.to_numpy()
-        nd = 5 if flowlines.crs is None or flowlines.crs.is_geographic else 0
-
-        def _key(pt):
-            return (round(pt[0], nd), round(pt[1], nd))
-
-        starts: dict[tuple, list[int]] = {}
-        for i in coast:
-            starts.setdefault(_key(_ends(geoms[i])[0]), []).append(int(i))
-        for i in coast:
-            if parent[i] >= 0:
-                continue
-            for h in starts.get(_key(_ends(geoms[i])[1]), []):
-                if h != i:
-                    two_way.append((int(i), h, length[h]))
+    two_way = [(i, h, length[h]) for i, h in _coast_joins(flowlines, parent)]
 
     links = one_way + two_way
     keep = np.ones(len(links), dtype=bool)
@@ -358,10 +395,176 @@ def find_links(
 
     n_fork = int(keep[:len(one_way)].sum())
     return {
+        "all": links, "n_one_way": len(one_way),
         "reg": reg, "nxt": nxt, "forks": n_fork,
         "coast": int(keep[len(one_way):].sum()),
         "dropped": int((~keep).sum()),
     }
+
+
+SEA_AREA_FTYPES = ("SeaOcean", "BayInlet")
+
+
+def find_sea(
+    flowlines: "gpd.GeoDataFrame",
+    water: "Optional[gpd.GeoDataFrame]",
+    parent: np.ndarray,
+) -> tuple[np.ndarray, dict]:
+    """
+    Which reaches are sea (see the module docstring): Coastline reaches, the
+    ArtificialPaths whose midpoint lies in an area polygon touching a
+    SeaOcean or BayInlet polygon, and the reaches beyond the box that a
+    Coastline chain flows on into.
+
+    Returns (is_sea bool array over all reaches, counts by kind).
+    """
+    n_drawn = len(flowlines)
+    sea = np.zeros(len(parent), dtype=bool)
+    if "ftype" not in flowlines.columns:
+        return sea, {"coast": 0, "tidal": 0, "beyond": 0}
+    ftype = flowlines["ftype"].fillna("").to_numpy().astype(str)
+    sea[:n_drawn] = ftype == "Coastline"
+    n_coast = int(sea.sum())
+
+    n_tidal = 0
+    if water is not None and len(water) and "ftype" in water.columns:
+        from shapely import STRtree
+
+        wt = water["ftype"].fillna("").to_numpy().astype(str)
+        polys = water.geometry.to_crs("EPSG:5070").to_numpy()
+        is_sea = np.isin(wt, SEA_AREA_FTYPES)
+        if is_sea.any():
+            tree = STRtree(polys)
+            touching = np.zeros(len(polys), dtype=bool)
+            touching[is_sea] = True
+            for k in np.flatnonzero(is_sea):
+                touching[tree.query(polys[k], predicate="intersects")] = True
+            # Lakes are waterbodies, not areas; only areas carry these ftypes.
+            touching &= np.isin(wt, SEA_AREA_FTYPES + ("StreamRiver",))
+            art = np.flatnonzero(ftype == "ArtificialPath")
+            if len(art):
+                mids = flowlines.geometry.iloc[art].to_crs("EPSG:5070").interpolate(0.5, normalized=True)
+                area_tree = STRtree(polys[touching])
+                hit, _ = area_tree.query(mids.to_numpy(), predicate="within")
+                inside = art[np.unique(hit)]
+                n_tidal = int((~sea[inside]).sum())
+                sea[inside] = True
+
+    n_beyond = 0
+    for i in np.flatnonzero(ftype == "Coastline"):
+        p = parent[i]
+        while p >= n_drawn and not sea[p]:
+            sea[p] = True
+            n_beyond += 1
+            p = parent[p]
+    return sea, {"coast": n_coast, "tidal": n_tidal, "beyond": n_beyond}
+
+
+def build_sea(
+    flowlines: "gpd.GeoDataFrame",
+    water: "Optional[gpd.GeoDataFrame]",
+    net: dict,
+) -> dict:
+    """
+    The sea graph and each reach's way into it (see the module docstring).
+
+    Nodes are the sea reaches; edges are tree edges between two of them and
+    every link (fork or shoreline join, before dropping) between two of them,
+    all two-way. As in the tree, a node stands for the top of its reach.
+
+    Returns dict with keys:
+        graph  : scipy csr_matrix over sea nodes, symmetric
+        node   : int64 array — for each reach, its sea node, or -1
+        entry  : int64 array — for each reach, the sea node where its route
+                 down the tree first enters the sea, or -1
+        counts : dict — reaches by kind, and edges
+    """
+    from scipy.sparse import csr_matrix
+
+    parent, dist, depth = net["parent"], net["dist_to_outlet"], net["tree_hop_depth"]
+    n = len(parent)
+    is_sea, counts = find_sea(flowlines, water, parent)
+    idx = np.flatnonzero(is_sea)
+    node = np.full(n, -1, dtype=np.int64)
+    node[idx] = np.arange(len(idx))
+
+    length = _reach_lengths(flowlines, net)
+    w: dict[tuple[int, int], float] = {}
+
+    def _add(a: int, b: int, x: float) -> None:
+        if a == b:
+            return
+        key = (min(a, b), max(a, b))
+        if x < w.get(key, np.inf):
+            w[key] = x
+
+    for i in idx:
+        p = parent[i]
+        if p >= 0 and is_sea[p]:
+            _add(int(node[i]), int(node[p]), length[i])
+    links = net.get("links") or {}
+    for a, b, x in links.get("all", []):
+        if is_sea[a] and is_sea[b]:
+            _add(int(node[a]), int(node[b]), x)
+    m = len(idx)
+    if w:
+        k = np.array(list(w.keys()))
+        x = np.array(list(w.values()))
+        # A zero weight would read as no edge; keep it tiny instead.
+        x = np.maximum(x, 1e-9)
+        graph = csr_matrix(
+            (np.concatenate([x, x]), (np.concatenate([k[:, 0], k[:, 1]]), np.concatenate([k[:, 1], k[:, 0]]))),
+            shape=(m, m),
+        )
+    else:
+        graph = csr_matrix((m, m))
+
+    entry = np.full(n, -1, dtype=np.int64)
+    for i in np.argsort(depth, kind="stable"):
+        if depth[i] < 0:
+            continue
+        entry[i] = node[i] if is_sea[i] else (entry[parent[i]] if parent[i] >= 0 else -1)
+
+    counts["edges"] = len(w)
+    return {"graph": graph, "node": node, "entry": entry, "idx": idx, "counts": counts}
+
+
+SEA_CHUNK = 256
+
+
+def sea_distances(a: np.ndarray, b: np.ndarray, best: np.ndarray, net: dict) -> np.ndarray:
+    """
+    For each pair, the shorter of best and the route through the sea: each
+    reach down the tree to its sea entry, plus the shortest path between the
+    two entries over the sea graph.
+    """
+    from scipy.sparse.csgraph import dijkstra
+
+    sea = net.get("sea")
+    best = best.copy()
+    if sea is None or sea["graph"].shape[0] == 0 or not len(a):
+        return best
+    entry, idx, dist = sea["entry"], sea["idx"], net["dist_to_outlet"]
+    ea, eb = entry[a], entry[b]
+    ok = (ea >= 0) & (eb >= 0) & (ea != eb)
+    land = np.full(len(a), np.inf)
+    land[ok] = (dist[a[ok]] - dist[idx[ea[ok]]]) + (dist[b[ok]] - dist[idx[eb[ok]]])
+    rows = np.flatnonzero(ok & (land < best))
+    if not len(rows):
+        return best
+    src = np.unique(ea[rows])
+    pos = np.searchsorted(src, ea[rows])
+    for s0 in range(0, len(src), SEA_CHUNK):
+        chunk = src[s0:s0 + SEA_CHUNK]
+        sel = (pos >= s0) & (pos < s0 + len(chunk))
+        r = rows[sel]
+        limit = float(np.max(best[r] - land[r]))
+        if not np.isfinite(limit):
+            limit = np.inf
+        d = dijkstra(sea["graph"], directed=False, indices=chunk, limit=limit)
+        via = land[r] + d[pos[sel] - s0, eb[r]]
+        best[r] = np.minimum(best[r], via)
+    return best
 
 
 def build_network(
@@ -369,6 +572,7 @@ def build_network(
     attach_sinks: bool = True,
     downstream: "Optional[pd.DataFrame]" = None,
     forks: "Optional[pd.DataFrame]" = None,
+    water: "Optional[gpd.GeoDataFrame]" = None,
 ) -> dict:
     """
     Build the reach tree from NHDPlus flowline topology.
@@ -387,6 +591,8 @@ def build_network(
     forks        : rows (comid, upcomid) from forks.csv: each minor branch
                    of a fork and a reach flowing into it (WSHED-41). Without
                    it only shoreline links are added.
+    water        : waterbodies and areas (ftype column), to find the sea
+                   (WSHED-30). Without it only Coastline reaches are sea.
 
     Returns
     -------
@@ -403,6 +609,7 @@ def build_network(
         n_drawn       : int — reaches 0..n_drawn-1 are the flowlines; the
                         rest come from downstream
         links         : dict from find_links
+        sea           : dict from build_sea
     """
     # ── Index mapping ─────────────────────────────────────────────────────
     comids = flowlines["comid"].to_numpy(dtype=np.int64)
@@ -464,6 +671,7 @@ def build_network(
         "n_drawn":        n_drawn,
     }
     net["links"] = find_links(flowlines, forks, net)
+    net["sea"] = build_sea(flowlines, water, net)
     return net
 
 
@@ -498,11 +706,16 @@ def tree_distances(a: np.ndarray, b: np.ndarray, net: dict) -> np.ndarray:
 
 def river_distances(a: np.ndarray, b: np.ndarray, net: dict) -> np.ndarray:
     """
-    River distance (km) for each pair of reach indices: the tree distance,
-    or a route through one water link if that is shorter (see the module
-    docstring). inf if no route joins them.
+    River distance (km) for each pair of reach indices: the shortest of the
+    tree distance, a route through one water link, and a route through the
+    sea (see the module docstring). inf if no route joins them.
     """
     a, b = np.asarray(a, dtype=np.int64), np.asarray(b, dtype=np.int64)
+    return sea_distances(a, b, _link_distances(a, b, net), net)
+
+
+def _link_distances(a: np.ndarray, b: np.ndarray, net: dict) -> np.ndarray:
+    """The tree distance, or a route through one water link if shorter."""
     best = tree_distances(a, b, net)
     links = net.get("links")
     if not links or not links["reg"] or not len(a):
@@ -563,5 +776,13 @@ def print_stats(net: dict) -> None:
         print(
             f"Links: {links['forks']} fork branches, {links['coast']} shoreline joins "
             f"({links['dropped']} saving under {MIN_GAIN_KM:g} km dropped)",
+            file=sys.stderr,
+        )
+    sea = net.get("sea")
+    if sea:
+        c = sea["counts"]
+        print(
+            f"Sea: {len(sea['idx'])} reaches ({c['coast']} shoreline, {c['tidal']} in "
+            f"tidal areas, {c['beyond']} beyond the box), {c['edges']} two-way edges",
             file=sys.stderr,
         )

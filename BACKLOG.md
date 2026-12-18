@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 46 · Schema: v1
+Prefix: WSHED · Next ID: 48 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -741,12 +741,12 @@ cutoff if WBD is unavailable) as separate watersheds.
 
 ## [WSHED-30] Spike: distance between watersheds that drain to the sea
 
-- **Status:** question
+- **Status:** done
 - **Priority:** P4
 - **Size:** session
 - **Depends on:** none
 - **Tags:** algorithm, exploration
-- **Related:** WSHED-28, WSHED-29
+- **Related:** WSHED-28, WSHED-29, WSHED-41, WSHED-47
 
 How should river distance be measured between two adjacent watersheds that
 reach the sea separately? Current behaviour is acceptable for most purposes;
@@ -784,6 +784,17 @@ Columbia (Pacific at Astoria), so this becomes more visible.
 3. **Sea endpoint plus the gap between mouths**: option 2 plus straight-line
    (or over-water) distance between the two mouths. Independent of how
    NHDPlus routes the coastline chains.
+4. **Add the missing water links** (raised 2026-11-29). In a tree the
+   shortest two-way path is the LCA path, so making reaches two-way changes
+   nothing by itself; what matters is adding the connections the tree
+   leaves out (chain ends that touch, minor divergences) and taking the
+   shortest path through them. Unlike 2 and 3 it uses only real water, so
+   watersheds either side of an isthmus or narrow island stay far apart.
+   Shares its mechanism with WSHED-41.
+
+Jack's view (2026-11-29): options 2 and 3 would show watersheds on either
+side of an isthmus or narrow island as close when they are very different;
+use them only if nothing else works.
 
 Output: a recommendation, with comparison renders of Puget Sound (e.g.
 `--bbox -122.65 47.30 -122.0 47.75`), and a follow-up implementation item.
@@ -797,6 +808,61 @@ Easiest to evaluate after WSHED-28, though not blocked by it.
   outlet reaches one terminal, 20324645, roughly 5,000 km down the coast, so
   NHDPlus may chain the whole Pacific shoreline. After WSHED-28 the
   shoreline distances in option 1 could be very large.
+- 2026-11-29: two test cases from the state maps, raised by Jack. (1) New
+  York, the Harlem River vs the East River across Randalls Island
+  (`data/new-york`, around -73.93, 40.80): borders of about 1,400 km
+  between catchments a few hundred metres apart. This turned out to be a
+  divergence, not a coastline problem; details in WSHED-41. (2) Washington,
+  the San Juan Islands near Orcas (`render data/washington --bbox -123.2
+  48.4 -122.6 48.8`): every island's shore has its own `Coastline` chains,
+  none joined to the mainland's. Orcas's shore is two arcs: 23953897 ...
+  23953891 (7 reaches, 61 km) from the west end (-123.001, 48.619) along
+  the south side through West Sound and East Sound to near Obstruction Pass
+  (-122.829, 48.616), and 23953893, 23953895 (2 reaches, 57 km) from there
+  along the north shore back to the start. The arcs touch at both ends but
+  each ends at its own terminal (`tocomid = 0`), so borders between them are
+  `inf`. Joining one end alone would only move the problem: the ring would
+  become one chain, and creeks either side of its single terminal would
+  measure the whole loop (~118 km). Under option 4 one join becomes a tree
+  edge and the other a missing link. Washington has 831 `Coastline` reaches
+  and 11 coastline terminals; New York 1,717 and 1.
+- 2026-12-16: WSHED-41 (1ceae6e) adds two-way links where one shoreline
+  chain's end touches another's start, which makes the Orcas island borders
+  finite. What remains here is narrower: the chains are still one-way, so
+  two bays on the same chain are measured along it in one direction only
+  (Flushing Bay vs Jamaica Bay in Queens goes round Long Island). Proposal:
+  make Coastline (and perhaps tidal/estuary) reaches two-way, so distance
+  along the shore takes the shorter direction. Options 2 and 3 stay out
+  (isthmus objection).
+- 2026-12-17: Plan for the next session, discussed with Jack. **Metric:**
+  distance = the smaller of (1) today's river distance (both routes going
+  only downstream, either branch at a fork) and (2) A's route to where it
+  first reaches the sea + B's likewise + the shortest path between those
+  two points through the sea network, which is two-way. The sea path runs
+  along reaches NHDPlus draws through the water (shoreline chains, centre
+  lines through bays), never across land, so the isthmus objection holds.
+  **Method:** shortest paths over the sea reaches once per render (a few
+  thousand reaches per region, so seconds at most), not chains of links;
+  the one-link rule cannot go backwards along a shore. **Decision for
+  Jack: what counts as sea.** `Coastline` reaches alone make each chain
+  two-way, but do not fix Queens: Flushing Bay first meets a `Coastline`
+  reach at Throgs Neck, and the shortest way from there to Jamaica Bay along
+  the shore is still round Long Island. Adding tidal straits and bays
+  (likely test: reaches inside the sea and bay polygons in `areas.gpkg`;
+  East River, Harlem River, Upper Bay) fixes Queens and covers Hell Gate
+  without the fork link. Making a single channel two-way changes nothing
+  (the distance between two mouths is the same either way), so the tidal
+  Hudson is harmless. The risk is anything wrongly counted as sea that joins
+  two basins, such as a locked canal. Sea-level canals with no locks (Cape
+  Cod) are sea, consistent with Jack's lock logic. Check with the cases in
+  `TEST_CASES.md`.
+- 2026-12-17: Jack decided what counts as sea: `Coastline` reaches plus the
+  ArtificialPaths through any area polygon that touches a `SeaOcean` or
+  `BayInlet` polygon (one hop; chaining touching polygons climbs the Hudson
+  to the Mohawk). NHDPlus's VAA has no tidal flag, and the sea polygons alone
+  miss the East River. In New York this adds 892 reaches (863 km), including
+  the lower Connecticut whole, since NHDPlus draws it as one polygon. Making a
+  single channel two-way changes nothing. Implemented as WSHED-47. Closed.
 
 ## [WSHED-31] Remove files left from the raster pipeline
 
@@ -1073,12 +1139,13 @@ question WSHED-34 asks about closed basins.
 
 ## [WSHED-41] River distance across divergences (split rivers and canals)
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** unknown
-- **Size:** unknown
+- **Size:** session
 - **Depends on:** none
 - **Tags:** algorithm
-- **Related:** WSHED-40
+- **Related:** WSHED-30, WSHED-34, WSHED-40
+- **Commits:** 1ceae6e
 
 The network gives each reach one downstream, NHDPlus's main path, so where
 water splits the minor branch (`divergence = 2`) has nothing flowing into
@@ -1096,6 +1163,129 @@ through the tree and through each split point (from one catchment up to the
 split and down the other branch), and take the shorter. How common
 divergences are, and how often they put a flowline across a heavy border,
 is not yet measured.
+
+### Notes
+- 2026-11-29: Hell Gate is the same case (found under WSHED-30). The
+  Harlem River (26408394) runs through Hell Gate (26408398) into node
+  200090053, where the main path goes south down the lower East River
+  (26408400, `divergence = 1`) to the Battery and the harbour's coastline
+  chain, and a minor branch (26408402, `divergence = 2`; then 26431905,
+  6242077) goes east by the Bronx Kills to Throgs Neck. The chain runs one
+  way, from the Battery along Long Island's south shore, round Montauk, back
+  along the north shore to Throgs Neck, then up the Connecticut shore to a
+  terminal near Watch Hill, RI (6141268, -71.764, 41.329). Catchments on the
+  two branches first meet at Throgs Neck, so the Harlem side measures 875
+  reaches (1,393 km) round Long Island against 14 km for the east side; the
+  real link is a few kilometres through Hell Gate. View: `render
+  data/new-york --bbox -74.05 40.7 -73.8 40.9`. Below Banks Lake, too, the
+  canal 23095888 (main) and the connector 24964139 (minor) both leave node
+  50018864.
+- 2026-11-29: Measured: minor-divergence reaches number 339 in
+  `data/washington` (65,072 reaches) and 2,296 in `data/new-york`
+  (112,033). By ftype, Washington: StreamRiver 273, ArtificialPath 64,
+  CanalDitch 1, Connector 1; New York: StreamRiver 2,002, ArtificialPath 280,
+  CanalDitch 9, Pipeline 3, Connector 2. An exact shortest path over tree
+  plus missing links would be minutes on New York; the single-detour rule
+  above costs a few extra LCA lookups per border (forks on each side's
+  downstream path), probably seconds, to be measured. Paths that need two
+  missing links in a row would be missed; count how often. Fetch would
+  need to keep `fromnode`, `tonode` and `divergence` from the cached VAA.
+  This fixes the Banks Lake canal border only; the Lower Grand Coulee
+  attachment (WSHED-34) and Soap Lake (WSHED-40) are separate.
+- 2026-11-29: Which canals count, raised by Jack: the Lake Washington Ship
+  Canal should be drainage; canals like the Erie (or Panama) should not.
+  NHDPlus has no such class. The Ship Canal is not `CanalDitch`: it is
+  `ArtificialPath` (fcode 55800) and `StreamRiver` reaches, the main path
+  out of Lake Washington (24537870 ... 24537862, ~1,480-1,550 km²), so it is
+  drainage today and under any divergence rule. The Erie Canal in
+  `data/new-york` mixes `CanalDitch` and `ArtificialPath`; from Rochester
+  east to Lyons it is a main path collecting local creeks (e.g. Red Creek),
+  and its links between basins are minor divergences: the Lockport to
+  Rochester section (904130059, `CanalDitch`, 96 km) and a branch of the
+  Genesee at Rochester into the canal (904130054, `ArtificialPath`). So
+  ftype of the minor reach alone does not identify a canal link.
+- 2026-11-29: Prototype (scratchpad `links2.py`, wrapping `build_network`
+  and `river_distance`; package unchanged). Links: each minor branch to the
+  reach(es) entering its fork node, plus coastline terminals whose end
+  touches another coastline reach's start (11 in Washington: the island
+  rings). Canal rule, Jack's choice: skip a minor branch whose route, down
+  to where it meets other water, includes a `CanalDitch` or `Pipeline` reach
+  (skips 5 in Washington, including the Columbia's branch into the Banks
+  Lake feeder canal, 23034236; 18 in New York, including the Genesee into
+  the Erie Canal and the Lockport section). Distance = min(tree, one detour
+  through one link); each link is registered on its ends and on the
+  reaches up to 20 km downstream of them, and only links within 100 km of
+  a reach's own path are tried. Registering on the ends alone (a first
+  version) fixed Hell Gate but left a heavy Flushing Bay vs Jamaica Bay
+  line in Queens, whose route goes up the branch to the fork.
+- 2026-11-29: Results, rendered at each view's current width scale (the
+  auto threshold and top are per view, so removing a view's heaviest lines
+  otherwise rescales the rest). Hell Gate: gone, and so is the Queens line.
+  Orcas: the island borders drop from `inf` to medium. Rochester: same as
+  today under the canal rule; following every fork erases the Genesee
+  divides. Banks Lake: the canal rule removes the heavy lines along the
+  Lower Grand Coulee; every fork also joins Banks Lake to the Columbia.
+  New York overall: 141 borders shorten by over 1,000 km and 389 by
+  100-1,000 km; 95 `inf` become finite. The biggest clusters are real
+  improvements: Westchester's Hudson vs Long Island Sound divide and western
+  Long Island's north vs south shore, both now measured by water through
+  Hell Gate instead of round Long Island. 35,000 borders change by under
+  10 km (braids). Open problem: Steele Creek near Ilion (8085911, a
+  perennial-stream minor branch from the Mohawk side to the Susquehanna)
+  erases about 100 km of the Mohawk-Susquehanna divide (3,863 km today) in
+  `--bbox -75.4 42.75 -74.85 43.1`. Speed: the prototype takes 140-170 s for
+  New York's distances and 25 s for Washington's, against 2 s and 1 s
+  today; the first version took 5.6 s. Pure Python; an implementation would
+  need numba or vectorizing.
+- 2026-11-29: Jack chose to ignore small forks (option 2 of three: accept,
+  drainage cutoff, fixed cost per link). Drainage at a fork = sum of
+  `totdasqkm` of the reaches entering its node: Hell Gate 34,566 km²,
+  Steele Creek 7.1, Banks Lake connector 192,514, Genesee into the Erie
+  Canal 7,410. Forks below 25 km² are dropped (70 of 339 in Washington, 667 of
+  2,296 in New York; 10/50/100 km² would drop 43/87/116 and 444/853/1,058).
+  Steele Creek's divide is restored; the other views are unchanged.
+- 2026-11-29: Performance (scratchpad `links3.py`). (1) Tree distances
+  for all borders at once, binary lifting vectorized over pairs in numpy:
+  New York 2.0 s -> 0.2 s, identical results. (2) Exact pruning: a detour
+  through a link (a, b, w) can shorten any distance by at most
+  tree(a, b) - w, so links whose shortcut is under 5 km are dropped (1,517
+  of the remaining New York links, mostly braids); no distance moves by
+  more than 5 km from the exact one-detour answer, and the affected borders
+  keep today's distance. (3) Candidate detours are collected by a pruned
+  walk and evaluated in one vectorized batch. Result: distances 1.9-2.0 s
+  for New York and 0.9-1.0 s for Washington, as fast as today, with no new
+  dependency. Building the links takes another 2-3.5 s, mostly reading the
+  national VAA parquet; storing `fromnode`, `tonode`, `divergence` and fork
+  drainage at fetch time would remove that. Settings: forks >= 25 km²,
+  shortcut >= 5 km, links registered 20 km downstream of their ends,
+  detours tried within 100 km of a reach's path.
+- 2026-11-29: Jack's lock logic: a canal stretch whose locks step down one
+  way is ordinary drainage; a summit level, with locks down both ways,
+  should be a divide. That is a strict downstream definition: distance = the
+  shortest pair of routes, each going only downstream, to where they meet,
+  taking either branch at a fork. Prototype (`links4.py`, mode `dag`): fork
+  links one way (from the reaches entering the fork onto the minor branch),
+  registered on their own reach only, coast links both ways, no canal rule,
+  no drainage cutoff. Rochester: the Red Creek ring's Genesee side goes
+  (Genesee water reaches the canal through the fork); three small rings
+  east of it stay, and are right by the rule (Erie Canal locks 32 and 33
+  step down eastbound, so the canal really carries those creeks east to the
+  Oswego). Steele Creek: the divide survives except a few km at the fork.
+  Hell Gate: the Harlem/Bronx line goes, but the Queens Flushing Bay vs
+  Jamaica Bay line returns: that needs the sea two-way (WSHED-30). Rome
+  summit: NHDPlus does not join the Mohawk to Wood Creek, so it is already
+  a divide.
+- 2026-12-16: Jack chose the strict rule; done in 1ceae6e. `fetch` writes
+  `forks.csv` (minor branch, inflowing reach) from the cached VAA, and adds
+  it to older directories when re-run. Fork links cost the inflowing reach's
+  length (the prototype used the branch's). Links saving under 5 km dropped:
+  196 fork and 0 coast links kept on New York, 85 and 10 on Washington.
+  Distances vectorized: 0.25 s for New York (325,019 borders), 0.16 s for
+  Washington, against about 2 s and 1 s before. Checked against brute force
+  on 2,000 borders. New York: 3,670 borders shortened, 14 `inf` made
+  finite. The three Rochester rings and the east side of Red Creek's basin
+  remain; whether canal catchments should be drawn that way is a display
+  question, not routing.
 
 ## [WSHED-42] `fetch` should not need a region when the data is cached
 
@@ -1215,3 +1405,70 @@ v2's; estimate what `fetch`, `network` and the cache would need to read it.
 Output: a recommendation (adopt NHDPlus HR, near the border or everywhere;
 use another source; or join basins by hand for WSHED-44), and follow-up
 items.
+
+## [WSHED-46] Find more corner cases for the distance rule
+
+- **Status:** idea
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** exploration, test
+- **Related:** WSHED-30, WSHED-32, WSHED-34, WSHED-41, WSHED-44
+
+The test views so far are in Seattle, Rochester and New York because Jack
+knows them (`TEST_CASES.md`). Look for the kinds of place that would break
+the rule elsewhere: natural forks (Two Ocean Creek, the Okefenokee, the
+Atchafalaya), deltas and tidal mazes (the Sacramento–San Joaquin), irrigation
+networks and transfers across divides, closed basins, channels between the
+Great Lakes, the Intracoastal Waterway, sheet flow and karst (the
+Everglades). For each, fetch a small region, render it, and add it to
+`TEST_CASES.md` with what it should show; open items for what breaks.
+
+### Acceptance criteria
+- [ ] At least five new cases outside Washington and New York in `TEST_CASES.md`, each with a fetch box, a view and the expected result
+- [ ] An item for each case that renders wrongly
+
+## [WSHED-47] Two-way sea routes
+
+- **Status:** done
+- **Priority:** unknown
+- **Size:** session
+- **Depends on:** none
+- **Tags:** algorithm
+- **Related:** WSHED-30, WSHED-41
+
+Implements WSHED-30's plan with Jack's sea set. River distance becomes the
+shorter of today's (downstream routes, one link) and a sea route: each side
+down the tree to where it first enters the sea, plus the shortest path
+between those points over the sea reaches, tree edges and links among them
+taken both ways (`network.build_sea`, `sea_distances`; scipy Dijkstra,
+chunked by source). Also adds `render --line-top`, and `-v` prints the
+view's scale as `--line-threshold T --line-top T`, so before and after can be
+rendered at one scale. scipy is now a listed dependency.
+
+### Acceptance criteria
+- [x] Queens: Flushing Bay vs Jamaica Bay is no longer a heavy line
+- [x] Rochester, Steele Creek, Orcas and Puget views unchanged at a fixed scale
+- [x] No `inf` border appears or disappears on New York or Washington
+- [x] Jack reviews the renders and the code is committed
+
+### Notes
+- 2026-12-17: Results. New York: 4,429 sea reaches (1,717 shoreline, 892 in
+  tidal areas, 1,820 beyond the box); 385 borders shortened by over
+  1,000 km, 33 by 100–1,000, 403 by 10–100; none made finite. The big ones
+  are water routes: Hudson side vs Long Island Sound rivers (Westchester,
+  Berkshires) by about 1,362 km through Hell Gate; Queens Flushing vs
+  Jamaica Bay from about 1,250 to 133–162 km; Hudson/Delaware/Mohawk divides
+  by a constant 35.6 km and Passaic/Raritan by 31.6 km (the harbour's kills).
+  Washington: 3,692 sea reaches; nothing shortened by more than 26 km.
+  Distances cost 0.49 s on New York (0.16 s before) and 0.24 s on Washington.
+- 2026-12-17: Orcas was already right after WSHED-41: tree distance runs
+  either way along a chain, so with both ring ends linked one detour finds
+  the shorter way round. The sea route helps only where a path needs two or
+  more links, or a fork link backwards (Queens).
+- 2026-12-17: Shoreline distances follow every wharf and inlet NHDPlus
+  draws (the Queens route goes round Jamaica Bay's inner shore), so they
+  run perhaps two or three times what a boat would go. Not addressed.
+- 2026-12-17: Routes reach the sea down the tree only; a route that would
+  reach it sooner through a fork outside the sea is not tried.
+- 2026-12-17: Jack approved; closed.

@@ -9,6 +9,8 @@ preserved from the raster render pipeline.
 
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
@@ -315,6 +317,7 @@ def vrender(
     height_px: int = 1200,
     threshold_pct: float = DEFAULT_THRESHOLD_PCT,
     threshold: float | None = None,
+    top: float | None = None,
     max_width: float = 3.0,
     width_exponent: float = DEFAULT_WIDTH_EXPONENT,
     flowline_width: float = 0.4,
@@ -343,6 +346,8 @@ def vrender(
     threshold_pct  : percentile of border distances below which lines are
                      invisible (default 60). Higher = sparser map.
     threshold      : override threshold_pct with an absolute distance (km)
+    top            : distance (km) drawn at full width, instead of the
+                     TOP_PCT percentile; to compare renders at one scale
     max_width      : maximum line width in points
     width_exponent : shape of the width curve (default 1.5); 1 keeps more
                      of the fine divides, higher keeps only the main ones
@@ -386,9 +391,13 @@ def vrender(
     # ── Compute line widths ───────────────────────────────────────────────
     dists = np.array([e.river_dist for e in adj_edges], dtype=np.float64)
 
-    auto_thr, top = _auto_params(dists, threshold_pct)
+    auto_thr, auto_top = _auto_params(dists, threshold_pct)
     if threshold is None:
         threshold = auto_thr
+    if top is None:
+        top = auto_top
+    if verbose:
+        print(f"[scale] --line-threshold {threshold:.4g} --line-top {top:.6g}", file=sys.stderr)
     widths = _line_widths(dists, threshold, top, max_width, width_exponent)
     lap("widths")
 

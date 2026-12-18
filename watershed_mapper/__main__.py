@@ -95,7 +95,7 @@ def cmd_render(args: argparse.Namespace) -> None:
         with phase("network", v):
             net = build_network(
                 flowlines, attach_sinks=not args.no_attach_sinks, downstream=downstream,
-                forks=forks,
+                forks=forks, water=waterbodies,
             )
         print_stats(net)
         _report_downstream(net, downstream)
@@ -158,6 +158,7 @@ def cmd_render(args: argparse.Namespace) -> None:
                 height_px=args.height,
                 threshold_pct=args.threshold_pct,
                 threshold=args.line_threshold,
+                top=args.line_top,
                 max_width=args.line_max_width,
                 width_exponent=args.width_exponent,
                 flowline_width=args.flowline_width,
@@ -273,6 +274,14 @@ def main() -> None:
         help=(
             "River distance (km) below which lines are invisible. "
             "Overrides --threshold-pct."
+        ),
+    )
+    rend_p.add_argument(
+        "--line-top", type=float, default=None, dest="line_top", metavar="T",
+        help=(
+            "River distance (km) drawn at full width (default: the 99.9th "
+            "percentile of the view). With --line-threshold, fixes the scale "
+            "so two renders can be compared; `--verbose` prints both."
         ),
     )
     rend_p.add_argument(
