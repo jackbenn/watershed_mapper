@@ -866,13 +866,13 @@ Easiest to evaluate after WSHED-28, though not blocked by it.
   single channel two-way changes nothing. Implemented as WSHED-47. Closed.
 
 ## [WSHED-31] Remove files left from the raster pipeline
-- **Commits:** 231ff05
 
 - **Status:** done
 - **Priority:** unknown
 - **Size:** quick
 - **Depends on:** none
 - **Tags:** cleanup
+- **Commits:** 231ff05
 
 `terrain.txt`, `sample.txt` and `sample.png` are inputs and output of the
 raster pipeline dropped in August (see the archive); nothing in the code reads
@@ -895,13 +895,13 @@ is archived, or is rewritten for the vector tool; check `STORIES.md` likewise.
   `STORIES.md` already had a backlog item. Nothing refers to them.
 
 ## [WSHED-32] No tests
-- **Commits:** cd0bc18
 
 - **Status:** done
 - **Priority:** unknown
 - **Size:** session
 - **Depends on:** none
 - **Tags:** test
+- **Commits:** cd0bc18
 
 There are no tests. The pure parts are the obvious start and need no network
 or data: river distance and the LCA table on a small hand-built network
@@ -925,13 +925,13 @@ the data does (`cache_key`). Add `pytest` as a dev dependency in
   `dev` extra: `pip install -e '.[dev]'`.
 
 ## [WSHED-33] Keep rendered PNGs in an ignored directory
-- **Commits:** e8dc819
 
 - **Status:** done
 - **Priority:** unknown
 - **Size:** quick
 - **Depends on:** none
 - **Tags:** cli, output
+- **Commits:** e8dc819
 
 Renders pile up beside the code (`temp*.png`, `cincinnati.png`), and
 `render` writes `map.png` there by default, which is also the README's
@@ -1497,7 +1497,6 @@ rendered at one scale. scipy is now a listed dependency.
 - 2026-12-17: Jack approved; closed.
 
 ## [WSHED-48] `fetch` is broken: the USGS WFS it uses has been retired
-- **Commits:** 3b69cc5
 
 - **Status:** done
 - **Priority:** P1
@@ -1505,6 +1504,7 @@ rendered at one scale. scipy is now a listed dependency.
 - **Depends on:** none
 - **Tags:** fetch, data, bug
 - **Related:** WSHED-1, WSHED-42, WSHED-43
+- **Commits:** 3b69cc5
 
 Every download `fetch` makes goes through `pynhd.WaterData`: flowlines,
 catchments, waterbodies, areas and the HUC-8 boundary. Its service,
