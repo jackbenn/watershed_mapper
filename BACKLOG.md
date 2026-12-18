@@ -1573,4 +1573,10 @@ Found 2026-12-18 trying to fetch a box three times New York's size.
   (before seam snapping), 4.6 min with the files cached; peak memory about
   5 GB, no swapping; first render at 2400×2400 87 s (734,974 edges,
   adjacency 28 s). `cache/nhdplus` is 3.6 GB for six VPUs.
-
+- 2026-12-18: Fix: VPU 16 (Great Basin) spells its columns `ComID`,
+  `AreaSqKm`, so joining it with others gave duplicate columns; each VPU's
+  columns are now lower-cased before joining. Found fetching WA, OR and ID
+  (`--bbox -124.9 41.9 -111.0 49.05`, VPUs 10U, 16, 17, 18): 273,980
+  reaches, 271,548 catchments, 14.4 min with 1.3 GB of new downloads;
+  render at 2800×2000 84 s (808,445 edges). 9 catchments do not fit their
+  neighbours exactly.

@@ -178,6 +178,9 @@ def read(layer: str, geom, vpus: list[tuple[str, str, str]]) -> "gpd.GeoDataFram
             gdf = gpd.read_file(path, bbox=tuple(g.bounds))
         gdf = gdf[gdf.intersects(g)]
         if len(gdf):
+            # Column case differs between VPUs (FTYPE, FType): lower-case
+            # each part before they are joined.
+            gdf.columns = [c if c == "geometry" else c.lower() for c in gdf.columns]
             parts.append(gdf.to_crs("EPSG:4326").assign(vpu=vpu))
     if not parts:
         return gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
