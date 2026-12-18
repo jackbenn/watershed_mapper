@@ -866,6 +866,7 @@ Easiest to evaluate after WSHED-28, though not blocked by it.
   single channel two-way changes nothing. Implemented as WSHED-47. Closed.
 
 ## [WSHED-31] Remove files left from the raster pipeline
+- **Commits:** 231ff05
 
 - **Status:** done
 - **Priority:** unknown
@@ -894,6 +895,7 @@ is archived, or is rewritten for the vector tool; check `STORIES.md` likewise.
   `STORIES.md` already had a backlog item. Nothing refers to them.
 
 ## [WSHED-32] No tests
+- **Commits:** cd0bc18
 
 - **Status:** done
 - **Priority:** unknown
@@ -923,6 +925,7 @@ the data does (`cache_key`). Add `pytest` as a dev dependency in
   `dev` extra: `pip install -e '.[dev]'`.
 
 ## [WSHED-33] Keep rendered PNGs in an ignored directory
+- **Commits:** e8dc819
 
 - **Status:** done
 - **Priority:** unknown
