@@ -867,7 +867,7 @@ Easiest to evaluate after WSHED-28, though not blocked by it.
 
 ## [WSHED-31] Remove files left from the raster pipeline
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** unknown
 - **Size:** quick
 - **Depends on:** none
@@ -881,13 +881,17 @@ generate`, `render INPUT.txt`, terrain files), so decide whether it goes too,
 is archived, or is rewritten for the vector tool; check `STORIES.md` likewise.
 
 ### Acceptance criteria
-- [ ] The three files are gone and nothing refers to them
-- [ ] `SPEC.md` no longer describes commands the tool does not have
+- [x] The three files are gone and nothing refers to them
+- [x] `SPEC.md` no longer describes commands the tool does not have
 
 ### Notes
 - 2026-11-28: `terrain.txt` removed at Jack's request (its uncommitted
   local change discarded with it). `sample.txt`, `sample.png` and `SPEC.md`
   remain.
+- 2026-12-17: Done, Jack's choice: `sample.txt`, `sample.png`, `SPEC.md`
+  and `STORIES.md` deleted (git history keeps them). `SPEC.md` described only
+  the raster tool, which the README's How it works replaces; every story in
+  `STORIES.md` already had a backlog item. Nothing refers to them.
 
 ## [WSHED-32] No tests
 
