@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 
@@ -257,8 +258,8 @@ def main() -> None:
         help="Directory containing cached .gpkg files (from `fetch`)",
     )
     rend_p.add_argument(
-        "--output", default="map.png", metavar="FILE",
-        help="Output PNG path (default: map.png)",
+        "--output", default=os.path.join("renders", "map.png"), metavar="FILE",
+        help="Output PNG path (default: renders/map.png); missing folders are created",
     )
     rend_p.add_argument(
         "--width",  type=int, default=1600,

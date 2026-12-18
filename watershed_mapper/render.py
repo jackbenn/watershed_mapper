@@ -9,6 +9,7 @@ preserved from the raster render pipeline.
 
 from __future__ import annotations
 
+import os
 import sys
 
 import numpy as np
@@ -486,6 +487,7 @@ def vrender(
     ax.set_aspect("equal")
     ax.axis("off")
 
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     fig.savefig(output_path, dpi=dpi, bbox_inches=None)
     plt.close(fig)
     lap("save")

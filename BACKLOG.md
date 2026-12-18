@@ -924,7 +924,7 @@ the data does (`cache_key`). Add `pytest` as a dev dependency in
 
 ## [WSHED-33] Keep rendered PNGs in an ignored directory
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** unknown
 - **Size:** quick
 - **Depends on:** none
@@ -938,13 +938,18 @@ default for `--output`, and move the README's example image somewhere that
 default does not overwrite. Raised by Jack during repo-docs (2026-10-31).
 
 ### Acceptance criteria
-- [ ] A default `render` writes into an ignored directory and changes no tracked file
-- [ ] The README example image is not overwritten by a default render
+- [x] A default `render` writes into an ignored directory and changes no tracked file
+- [x] The README example image is not overwritten by a default render
 
 ### Notes
 - 2026-11-29: untracked renders in the repo root now: `cincinnati.png`,
   `pnw.png`–`pnw5.png`, `puget.png`, `puget-lin.png`, `puget-log.png`,
   `rainier.png`, `wa.png` (the `temp*.png` files are already ignored).
+- 2026-12-17: Done, Jack's choices: `render --output` defaults to
+  `renders/map.png`, `renders/` is ignored and render creates missing
+  folders; the README image moved to `docs/example.png`; the 15 untracked
+  root renders moved into `renders/`. README examples write there too. The
+  ignored `temp*.png` files stay in the root.
 
 ## [WSHED-34] Spike: which real sinks to show, and a simpler attachment rule
 

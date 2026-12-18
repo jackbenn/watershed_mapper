@@ -11,7 +11,7 @@ nearby get a light or invisible line. Watershed boundaries — where water drain
 to completely different outlets — have infinite river distance and appear at
 maximum weight, making them the dominant visible feature.
 
-![Example map](map.png)
+![Example map](docs/example.png)
 
 *Puget Sound and the Cascades: the heaviest line is the divide between the
 Puget Sound basins and the Columbia. Rendered with
@@ -50,10 +50,10 @@ Fetch a small region, then render it:
 
 ```bash
 watershed-mapper fetch --bbox -121.9 46.8 -121.7 46.9 --output data/rainier/
-watershed-mapper render data/rainier/ --output rainier.png -v
+watershed-mapper render data/rainier/ --output renders/rainier.png -v
 ```
 
-The fetch takes a minute or two, the render about a second; open `rainier.png`
+The fetch takes a minute or two, the render about a second; open `renders/rainier.png`
 to see Mount Rainier's glaciers with the divides between their valleys. Every
 option is under [Usage](#usage).
 
@@ -123,7 +123,7 @@ watershed-mapper render DATA_DIR [OPTIONS]
 
 | Option | Default | Description |
 |---|---|---|
-| `--output FILE` | `map.png` | Output PNG path |
+| `--output FILE` | `renders/map.png` | Output PNG path. Missing folders are created; `renders/` is ignored by git |
 | `--width PX` | `1600` | Image width in pixels |
 | `--height PX` | `1200` | Image height in pixels |
 | `--threshold-pct PCT` | `60` | Percentile of river distances below which borders are invisible. Higher = sparser map; lower = more faint borders, finer detail |
@@ -146,11 +146,11 @@ reuse it. The cache is rebuilt automatically when the flowline or catchment
 data changes.
 
 ```bash
-watershed-mapper render data/ --output map.png
+watershed-mapper render data/   # writes renders/map.png
 
 # Zoom in on a sub-region (print the data bounds with -v, then tweak them)
 watershed-mapper render data/columbia/ -v
-watershed-mapper render data/columbia/ --bbox -122.2 46.7 -121.3 47.2 --output rainier.png
+watershed-mapper render data/columbia/ --bbox -122.2 46.7 -121.3 47.2 --output renders/rainier.png
 
 # Show only the larger divides
 watershed-mapper render data/ --threshold-pct 80
