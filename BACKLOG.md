@@ -1,6 +1,6 @@
 # Backlog — watershed_mapper
 
-Prefix: WSHED · Next ID: 48 · Schema: v1
+Prefix: WSHED · Next ID: 49 · Schema: v1
 
 Ideas and next steps, one item per `##` section. Not commitments. Items keep
 their ID forever and never move; `Status` and `Priority` carry what the old
@@ -1495,3 +1495,81 @@ rendered at one scale. scipy is now a listed dependency.
 - 2026-12-17: Routes reach the sea down the tree only; a route that would
   reach it sooner through a fork outside the sea is not tried.
 - 2026-12-17: Jack approved; closed.
+
+## [WSHED-48] `fetch` is broken: the USGS WFS it uses has been retired
+
+- **Status:** done
+- **Priority:** P1
+- **Size:** session
+- **Depends on:** none
+- **Tags:** fetch, data, bug
+- **Related:** WSHED-1, WSHED-42, WSHED-43
+
+Every download `fetch` makes goes through `pynhd.WaterData`: flowlines,
+catchments, waterbodies, areas and the HUC-8 boundary. Its service,
+`api.water.usgs.gov/geoserver/wmadata/ows`, now answers 410 Gone: "This
+service has been permanently removed. Please use the National Hydrologic
+Geospatial Fabric Feature Data Service at api.water.usgs.gov/fabric/pygeoapi
+instead." pynhd 0.20.0, the latest, still points at it. `render` on data
+already fetched is unaffected, and the national VAA is cached in `cache/`.
+Found 2026-12-18 trying to fetch a box three times New York's size.
+
+### Acceptance criteria
+- [x] `fetch --bbox` and `fetch --huc` work again
+- [x] Re-fetching a known region (`data/washington` or a small one) gives the same reaches, catchments and waterbodies as the old data
+- [x] A New York-sized fetch takes minutes, not hours
+
+### Notes
+- 2026-12-18: The replacement (OGC API Features, GeoJSON pages) has the same
+  NHDPlusV2 layers under the same names (`nhdflowline_network`,
+  `catchmentsp`, `nhdwaterbody`, `nhdarea`, `nhdplusv2-huc08`, also huc02 to
+  huc12 and NHDPlus HR HUCs) and the same fields. But it is very slow: every
+  request costs 20–120 s whatever the page size (24 catchments 21–50 s; a
+  page of 100 or 500 in a 1° box 110–120 s; `limit=5000` refused). Four
+  tiles in parallel took 160–180 s each and one returned 504. About
+  20 minutes per square degree of catchments, so hours for New York.
+- 2026-12-18: EPA still publishes NHDPlusV2 as bulk files per vector
+  processing unit (VPU) at
+  `dmap-data-commons-ow.s3.amazonaws.com/NHDPlusV21/Data/`, e.g.
+  `NHDPlusMA/NHDPlusV21_MA_02_NHDSnapshot_04.7z` (50 MB; flowlines,
+  waterbodies, areas) and `..._NHDPlusCatchment_01.7z` (143 MB). Download
+  each VPU once into `cache/`, clip locally: fast for big regions, but a
+  7z dependency, a VPU lookup and disk space.
+- 2026-12-18: Jack chose the bulk files. Why the old service went: USGS
+  says it was replaced by the Hydrologic Geospatial Fabric service, as part
+  of moving its water APIs from GeoServer/WFS to OGC API services (other
+  retirements announced with dates: the Observations API, 2026-10-19;
+  WaterServices, 2027-02-22). Nothing found ties it to funding cuts or to
+  load from AI crawlers.
+- 2026-12-18: Done. New module `nhdplus_bulk.py`: VPU outlines from the
+  GlobalData archive's BoundaryUnit; archive names found by listing the
+  bucket; NHDSnapshot (NHDFlowline, NHDWaterbody, NHDArea) and
+  NHDPlusCatchment (Catchment) extracted with `py7zr` (new dependency) into
+  `cache/nhdplus/<VPU>/`, then read with a bbox and clipped. Flowlines are
+  kept only if the VAA has them (the snapshot also holds off-network
+  ones). `--huc` takes exactly 8 digits (it used to pad shorter codes with
+  zeros); its outline is one request to the Fabric service's
+  `nhdplusv2-huc08`, 25–70 s.
+- 2026-12-18: The bulk catchments are traced from the 30 m grid (stair-step
+  borders, about 4× the old vertices) and neighbours' shared edges differ in
+  the last digits, which crashes render's polygon union. `fetch` snaps them
+  to a 1 m grid in Albers and simplifies them as one coverage. Jack chose
+  40 m from four renders of Seattle (old service; none; 30 m; 40 m). VPUs
+  were made separately, so seam borders have different vertices on each
+  side; simplified together they drifted apart and stopped touching, which
+  broke the Susquehanna–Lake Ontario divide (VPU 02 against 04) into
+  pieces. Catchments on a seam are now snapped to their neighbours across
+  it first. 3 of 247,684 Northeast catchments still do not fit exactly
+  (warned, not traced).
+- 2026-12-18: Checks. Seattle box (`-122.45 47.5 -122.2 47.75`): the same
+  reaches, catchments, waterbodies and areas as `data/washington`, the same
+  lengths and attributes; catchment outlines differ only by the
+  simplification. Finger Lakes (`-77.2 42.2 -76.2 42.8`, across the VPU
+  02/04 seam): all 215 borders over 500 km in `data/new-york` present with
+  the same distances. Timing, a box three times New York's area
+  (`--bbox -82.0 37.5 -70.0 46.7`, VPUs 01, 02, 03N, 04, 05): 253,434
+  reaches, 247,684 catchments; fetch 5.5 min with about 1.8 GB of downloads
+  (before seam snapping), 4.6 min with the files cached; peak memory about
+  5 GB, no swapping; first render at 2400×2400 87 s (734,974 edges,
+  adjacency 28 s). `cache/nhdplus` is 3.6 GB for six VPUs.
+

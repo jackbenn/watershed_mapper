@@ -26,7 +26,7 @@ from a fetch of `--bbox -123 45 -119 48`.*
 
 Requires Python 3.10+; if `python3 --version` is older, name a newer
 interpreter (`python3.12`) in its place. Dependencies include numpy,
-matplotlib, geopandas, shapely, pyproj, and pynhd; `pip` installs them all from
+matplotlib, geopandas, shapely, pyproj, pynhd and py7zr; `pip` installs them all from
 `pyproject.toml`.
 
 ```bash
@@ -53,7 +53,7 @@ watershed-mapper fetch --bbox -121.9 46.8 -121.7 46.9 --output data/rainier/
 watershed-mapper render data/rainier/ --output renders/rainier.png -v
 ```
 
-The fetch takes a minute or two, the render about a second; open `renders/rainier.png`
+The first fetch downloads the Pacific Northwest's NHDPlus files (about 0.5 GB, several minutes); later fetches in the same region take seconds. The render takes about a second; open `renders/rainier.png`
 to see Mount Rainier's glaciers with the divides between their valleys. Every
 option is under [Usage](#usage).
 
@@ -70,15 +70,17 @@ sea), line widths, Chaikin smoothing and the adjacency cache key.
 
 ### Not in this repo
 
-- **The data.** `fetch` downloads NHDPlus from USGS web services through
-  `pynhd`, so it needs the network. It writes GeoPackages to the `--output`
+- **The data.** `fetch` downloads NHDPlus from EPA's bulk files, so it needs
+  the network the first time for each region. It writes GeoPackages to the `--output`
   directory (`data/` by default), with `downstream.csv` and `forks.csv` beside them, and
   `render` caches the adjacency graph there as `adjacency.pkl`. All are
   ignored by git. `render` needs nothing outside that directory.
-- **pynhd's download cache.** The first `fetch` creates `cache/` in the
-  current directory, about 0.5 GB even for a small region, as it downloads the
-  national NHDPlus value-added attribute table. Later fetches reuse it. It is
-  ignored by git; delete it to free the space.
+- **The download cache.** The first `fetch` creates `cache/` in the current
+  directory. It holds the national NHDPlus value-added attribute table (about
+  0.5 GB, through `pynhd`) and, in `cache/nhdplus/`, the NHDPlus shapefiles
+  for each processing unit (VPU) a fetch has touched, about 0.2–0.5 GB each.
+  Later fetches reuse them. It is ignored by git; delete it to free the
+  space.
 
 ---
 
@@ -99,7 +101,7 @@ watershed-mapper fetch (--huc HUC | --bbox LON_MIN LAT_MIN LON_MAX LAT_MAX) [--o
 
 | Option | Default | Description |
 |---|---|---|
-| `--huc HUC` | — | HUC code (e.g. `0401` for upper Great Lakes, `02040101` for Delaware headwaters) |
+| `--huc HUC` | — | An 8-digit HUC-8 code (e.g. `02040101`, Delaware headwaters). Its outline comes from the USGS Hydrologic Geospatial Fabric service, which takes about a minute |
 | `--bbox W S E N` | — | Bounding box in WGS-84 degrees |
 | `--output DIR` | `data/` | Directory to write cached `.gpkg` files |
 
@@ -168,10 +170,20 @@ watershed-mapper render data/ --flowline-width 0 --threshold-pct 40
 
 ### Data source
 
-Flowlines, catchments, and waterbodies come from the USGS **NHDPlus** dataset,
-fetched via the `pynhd` library. Each NHD reach has a `comid` and a `tocomid`
-pointing downstream; each catchment polygon has a `featureid` matching its
-reach's `comid`.
+Flowlines, catchments, and waterbodies come from the USGS **NHDPlusV2**
+dataset, from EPA's bulk downloads: one set of 7z archives per vector
+processing unit (VPU, such as 02 Mid-Atlantic), downloaded once into
+`cache/nhdplus/` and clipped to the region locally. (USGS retired the web
+service `pynhd` used for this in 2026, and its replacement takes 20–120 s a
+request; WSHED-48.) Each NHD reach has a `comid`, and `tocomid`, pointing
+downstream, comes from the national value-added attribute table through
+`pynhd`; each catchment polygon has a `featureid` matching its reach's
+`comid`.
+
+Catchments in the bulk files are traced from the 30 m elevation grid, so
+their borders are stair-steps. `fetch` snaps them to a 1 m grid and
+simplifies them as one coverage at 40 m, so neighbours keep sharing each
+border exactly.
 
 ### River distance
 

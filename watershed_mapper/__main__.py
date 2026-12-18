@@ -58,11 +58,15 @@ def cmd_fetch(args: argparse.Namespace) -> None:
 
     bbox = _parse_bbox(args.bbox)
 
-    fetch_region(
-        output_dir=args.output,
-        huc=args.huc,
-        bbox=bbox,
-    )
+    try:
+        fetch_region(
+            output_dir=args.output,
+            huc=args.huc,
+            bbox=bbox,
+        )
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        raise SystemExit(2)
 
 
 def cmd_render(args: argparse.Namespace) -> None:
@@ -233,7 +237,7 @@ def main() -> None:
     region.add_argument(
         "--huc",
         metavar="HUC",
-        help="HUC code (e.g. 0401 for upper Great Lakes, 05 for Ohio River basin)",
+        help="8-digit HUC-8 code (e.g. 02040101); larger HUCs are WSHED-1",
     )
     region.add_argument(
         "--bbox",

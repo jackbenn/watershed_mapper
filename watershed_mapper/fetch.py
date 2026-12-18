@@ -1,8 +1,9 @@
 """Download and cache NHDPlus data for a region.
 
-Data is fetched from USGS web services via pynhd and saved as GeoPackage
-files in the specified output directory. Subsequent runs read from cache
-without re-downloading.
+The layers come from EPA's bulk NHDPlusV2 downloads, cached per VPU and
+clipped to the region (see nhdplus_bulk; WSHED-48), and the topology from
+the national NHDPlus VAA via pynhd. They are saved as GeoPackage files in
+the output directory; later runs read from cache without re-downloading.
 
 Output files
 ------------
@@ -48,17 +49,21 @@ def fetch_region(
     Parameters
     ----------
     output_dir : directory to write (and cache) the GeoPackage files
-    huc        : HUC-8 code string (e.g. '02040101').
+    huc        : HUC-8 code string (e.g. '02040101'), exactly 8 digits
     bbox       : (lon_min, lat_min, lon_max, lat_max) in WGS-84 degrees
     """
     if (huc is None) == (bbox is None):
         raise ValueError("Provide exactly one of --huc or --bbox")
+    if huc is not None and not (len(huc) == 8 and huc.isdigit()):
+        raise ValueError(f"--huc takes an 8-digit HUC-8 code, not {huc!r}")
 
     try:
         import pynhd
         import geopandas as gpd
+        from shapely.geometry import box
+        from . import nhdplus_bulk as bulk
     except ImportError as e:
-        print(f"Missing dependency: {e}. Run: pip install pynhd geopandas", file=sys.stderr)
+        print(f"Missing dependency: {e}. Run: pip install -e .", file=sys.stderr)
         raise SystemExit(1)
 
     os.makedirs(output_dir, exist_ok=True)
@@ -69,18 +74,7 @@ def fetch_region(
 
     area_path = os.path.join(output_dir, "areas.gpkg")
 
-    geom = None
-    if huc is not None:
-        print(f"Looking up HUC-8 boundary for {huc!r} …", file=sys.stderr)
-        geom = _huc8_geometry(huc, pynhd)
-
-    if not os.path.exists(area_path):
-        print("Fetching NHDArea water polygons …", file=sys.stderr)
-        areas = _fetch_areas(pynhd, geom=geom, bbox=bbox)
-        areas.to_file(area_path, driver="GPKG")
-        print(f"Saved {len(areas)} area polygons → {area_path!r}", file=sys.stderr)
-
-    cached = all(os.path.exists(p) for p in (fl_path, cat_path, wb_path))
+    cached = all(os.path.exists(p) for p in (fl_path, cat_path, wb_path, area_path))
     if cached:
         print(f"Cache found in {output_dir!r}; skipping download.", file=sys.stderr)
         _upgrade_flowlines(fl_path, pynhd)
@@ -88,13 +82,35 @@ def fetch_region(
         _upgrade_forks(output_dir, pynhd)
         return
 
-    # ── Fetch the main layers ─────────────────────────────────────────────
     if huc is not None:
-        print(f"Fetching NHDPlus data within HUC {huc!r} …", file=sys.stderr)
-        flowlines, catchments, waterbodies = _fetch_by_geom(geom, pynhd)
+        print(f"Looking up HUC-8 boundary for {huc!r} (about a minute) …", file=sys.stderr)
+        geom = bulk.huc8_geometry(huc)
     else:
-        print(f"Fetching NHDPlus data for bbox {bbox} …", file=sys.stderr)
-        flowlines, catchments, waterbodies = _fetch_by_bbox(bbox, pynhd)
+        geom = box(*bbox)
+    vpus = bulk.vpus_for(geom)
+    if not vpus:
+        raise ValueError("The region touches no NHDPlusV2 processing unit")
+    print("NHDPlusV2 units: " + ", ".join(f"{v} {n}" for _, v, n in vpus), file=sys.stderr)
+
+    if not os.path.exists(area_path):
+        print("Reading NHDArea water polygons …", file=sys.stderr)
+        areas = _areas(bulk.read("areas", geom, vpus))
+        areas.to_file(area_path, driver="GPKG")
+        print(f"Saved {len(areas)} area polygons → {area_path!r}", file=sys.stderr)
+
+    # ── Read the main layers ──────────────────────────────────────────────
+    vaa = pynhd.nhdplus_vaa()
+    print("Reading flowlines …", file=sys.stderr)
+    flowlines = bulk.read("flowlines", geom, vpus)
+    # The snapshot also holds flowlines off the network (isolated ditches,
+    # most pipelines); the network ones are those the VAA describes.
+    flowlines = flowlines[flowlines["comid"].astype(int).isin(set(vaa["comid"].astype(int)))]
+    print("Reading catchments …", file=sys.stderr)
+    catchments = bulk.read("catchments", geom, vpus)
+    print(f"  Simplifying {len(catchments)} catchment outlines …", file=sys.stderr)
+    catchments = bulk.simplify_catchments(catchments)
+    print("Reading waterbodies …", file=sys.stderr)
+    waterbodies = bulk.read("waterbodies", geom, vpus)
 
     # ── Normalise columns ─────────────────────────────────────────────────
     flowlines  = _normalise_flowlines(flowlines)
@@ -104,8 +120,7 @@ def fetch_region(
     else:
         waterbodies = _empty_waterbodies(flowlines.crs)
 
-    # ── Enrich from NHDPlus VAA (WFS omits topology) ─────────────────────
-    vaa = pynhd.nhdplus_vaa()
+    # ── Enrich from NHDPlus VAA (the snapshot has no topology) ───────────
     if flowlines["tocomid"].eq(0).all():
         print("Enriching topology from NHDPlus VAA …", file=sys.stderr)
         flowlines = _enrich_tocomid(flowlines, vaa)
@@ -126,57 +141,17 @@ def fetch_region(
     )
 
 
-# ── Geometry resolution ───────────────────────────────────────────────────────
-
-def _huc8_geometry(huc: str, pynhd) -> "Polygon":
-    """
-    Fetch the WBD HUC-8 boundary polygon for a given HUC-8 code.
-    Works for 8-digit HUC codes; pads shorter codes to 8 digits if needed.
-    """
-    huc8 = huc.ljust(8, "0")[:8]
-    wd = pynhd.WaterData("huc08")
-    gdf = wd.byid("huc8", huc8)
-    if len(gdf) == 0:
-        raise ValueError(f"No HUC-8 boundary found for {huc8!r}")
-    return gdf.geometry.iloc[0]
-
-
-def _fetch_by_geom(geom, pynhd) -> tuple:
-    """Fetch NHDPlus data within a shapely geometry."""
-    fl  = pynhd.WaterData("nhdflowline_network").bygeom(geom)
-    cat = pynhd.WaterData("catchmentsp").bygeom(geom)
-    try:
-        wb = pynhd.WaterData("nhdwaterbody").bygeom(geom)
-    except Exception:
-        wb = None
-    return fl, cat, wb
-
-
-def _fetch_by_bbox(bbox: tuple[float, float, float, float], pynhd) -> tuple:
-    """Fetch NHDPlus data within a WGS-84 bounding box."""
-    fl  = pynhd.WaterData("nhdflowline_network").bybox(bbox)
-    cat = pynhd.WaterData("catchmentsp").bybox(bbox)
-    try:
-        wb = pynhd.WaterData("nhdwaterbody").bybox(bbox)
-    except Exception:
-        wb = None
-    return fl, cat, wb
-
-
 # NHDArea feature types drawn as open water. Other NHDArea types (dams,
 # locks, inundation areas, …) are not water surfaces and are left out.
 _AREA_FTYPES = ("SeaOcean", "BayInlet", "StreamRiver")
 
 
-def _fetch_areas(pynhd, geom=None, bbox=None) -> "gpd.GeoDataFrame":
-    """Fetch NHDArea polygons for the sea, bays and wide rivers."""
+def _areas(gdf) -> "gpd.GeoDataFrame":
+    """The NHDArea polygons for the sea, bays and wide rivers."""
     import geopandas as gpd
 
-    wd = pynhd.WaterData("nhdarea")
-    try:
-        gdf = wd.bygeom(geom) if geom is not None else wd.bybox(bbox)
-    except Exception as e:     # pynhd raises when the query matches nothing
-        print(f"  No NHDArea polygons fetched ({type(e).__name__}).", file=sys.stderr)
+    if len(gdf) == 0:
+        print("  No NHDArea polygons in the region.", file=sys.stderr)
         return _empty_waterbodies("EPSG:4326")
     gdf = _normalise_waterbodies(gdf)
     gdf = gdf[gdf["ftype"].isin(_AREA_FTYPES)].reset_index(drop=True)
@@ -187,7 +162,7 @@ def _fetch_areas(pynhd, geom=None, bbox=None) -> "gpd.GeoDataFrame":
 
 def _enrich_tocomid(flowlines: "gpd.GeoDataFrame", vaa) -> "gpd.GeoDataFrame":
     """
-    The WFS nhdflowline_network layer does not include tocomid.
+    The NHDPlus snapshot's flowlines do not include tocomid.
     Reconstruct it from NHDPlus Value-Added Attributes via hydroseq/dnhydroseq.
 
     nhdplus_vaa() downloads the full US VAA (cached after first call).
@@ -199,10 +174,10 @@ def _enrich_tocomid(flowlines: "gpd.GeoDataFrame", vaa) -> "gpd.GeoDataFrame":
     local = vaa[vaa["comid"].isin(our_comids)][["comid", "hydroseq", "dnhydroseq"]].copy()
 
     hs_to_comid: dict[int, int] = dict(zip(local["hydroseq"].astype(int), local["comid"].astype(int)))
-    comid_to_tocomid: dict[int, int] = {}
-    for _, row in local.iterrows():
-        dn_hs = int(row["dnhydroseq"])
-        comid_to_tocomid[int(row["comid"])] = hs_to_comid.get(dn_hs, 0)
+    comid_to_tocomid: dict[int, int] = {
+        int(c): hs_to_comid.get(int(dn), 0)
+        for c, dn in zip(local["comid"], local["dnhydroseq"])
+    }
 
     flowlines = flowlines.copy()
     flowlines["tocomid"] = flowlines["comid"].astype(int).map(comid_to_tocomid).fillna(0).astype(int)
