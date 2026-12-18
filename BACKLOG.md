@@ -747,6 +747,7 @@ cutoff if WBD is unavailable) as separate watersheds.
 - **Depends on:** none
 - **Tags:** algorithm, exploration
 - **Related:** WSHED-28, WSHED-29, WSHED-41, WSHED-47
+- **Commits:** de2d780
 
 How should river distance be measured between two adjacent watersheds that
 reach the sea separately? Current behaviour is acceptable for most purposes;
@@ -890,7 +891,7 @@ is archived, or is rewritten for the vector tool; check `STORIES.md` likewise.
 
 ## [WSHED-32] No tests
 
-- **Status:** idea
+- **Status:** done
 - **Priority:** unknown
 - **Size:** session
 - **Depends on:** none
@@ -905,8 +906,17 @@ the data does (`cache_key`). Add `pytest` as a dev dependency in
 `pyproject.toml`. Found by repo-docs (2026-10-31).
 
 ### Acceptance criteria
-- [ ] `pytest` runs offline and covers river distance, line widths and the cache key
-- [ ] The README's `### Test` gives the command
+- [x] `pytest` runs offline and covers river distance, line widths and the cache key
+- [x] The README's `### Test` gives the command
+
+### Notes
+- 2026-12-17: Done. `tests/test_network.py` (LCA; tree distances and `inf`
+  across watersheds; forks: either branch from above, a divide below; the
+  sea: a small Hell Gate where the two-way strait beats the long way round,
+  and an area away from the sea that does not count) and
+  `tests/test_render_and_cache.py` (line widths and `_auto_params`, Chaikin
+  open and closed, `cache_key`). 22 tests, 1.5 s, offline. `pytest` is the
+  `dev` extra: `pip install -e '.[dev]'`.
 
 ## [WSHED-33] Keep rendered PNGs in an ignored directory
 
@@ -1436,6 +1446,7 @@ Everglades). For each, fetch a small region, render it, and add it to
 - **Depends on:** none
 - **Tags:** algorithm
 - **Related:** WSHED-30, WSHED-41
+- **Commits:** de2d780
 
 Implements WSHED-30's plan with Jack's sea set. River distance becomes the
 shorter of today's (downstream routes, one link) and a sea route: each side

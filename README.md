@@ -59,7 +59,14 @@ option is under [Usage](#usage).
 
 ### Test
 
-There are no tests yet (WSHED-32 in `BACKLOG.md`).
+```bash
+pip install -e '.[dev]'
+pytest
+```
+
+The tests run offline in a couple of seconds and need no fetched data. They
+cover river distance on small hand-built networks (the tree, forks and the
+sea), line widths, Chaikin smoothing and the adjacency cache key.
 
 ### Not in this repo
 
