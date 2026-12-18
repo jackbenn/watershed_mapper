@@ -1497,6 +1497,7 @@ rendered at one scale. scipy is now a listed dependency.
 - 2026-12-17: Jack approved; closed.
 
 ## [WSHED-48] `fetch` is broken: the USGS WFS it uses has been retired
+- **Commits:** 3b69cc5
 
 - **Status:** done
 - **Priority:** P1
