@@ -70,7 +70,8 @@ def cmd_fetch(args: argparse.Namespace) -> None:
 
 
 def cmd_render(args: argparse.Namespace) -> None:
-    from .fetch import load_cached, load_downstream, load_forks
+    from .fetch import load_cached, load_downstream, load_elevation, load_forks
+    from .orphans import find_orphan_attachments, print_orphan_stats
     from .network import build_network, print_stats
     from .adjacency import (
         build_adjacency, cache_key, load_edge_cache, save_edge_cache, recompute_distances,
@@ -96,11 +97,41 @@ def cmd_render(args: argparse.Namespace) -> None:
         if v:
             print(f"[crs] {crs}", file=sys.stderr, flush=True)
 
+        edges = None
+        with phase("adjacency cache check", v):
+            key = cache_key(args.data_dir)
+            if not args.no_cache:
+                edges = load_edge_cache(args.data_dir, key)
+        if edges is not None:
+            print(f"Using cached adjacency ({len(edges)} edges).", file=sys.stderr)
+        else:
+            print("Building adjacency …", file=sys.stderr)
+            with phase("adjacency", v):
+                edges = build_adjacency(catchments=catchments, workers=args.workers)
+            if edges:
+                with phase("adjacency cache write", v):
+                    save_edge_cache(args.data_dir, key, edges)
+
+        if not edges:
+            print("No adjacency edges found. Check that catchments overlap the flowline network.", file=sys.stderr)
+            raise SystemExit(1)
+
+        with phase("orphans", v):
+            reaches = set(flowlines["comid"].astype(int))
+            if downstream is not None:
+                reaches |= set(downstream["comid"].astype(int))
+            if args.no_attach_orphans:
+                orphans, ostats = find_orphan_attachments(
+                    catchments, [], flowlines, reaches, None)
+            else:
+                orphans, ostats = find_orphan_attachments(
+                    catchments, edges, flowlines, reaches, load_elevation(args.data_dir))
+
         print("Building reach network …", file=sys.stderr)
         with phase("network", v):
             net = build_network(
                 flowlines, attach_sinks=not args.no_attach_sinks, downstream=downstream,
-                forks=forks, water=waterbodies,
+                forks=forks, water=waterbodies, orphans=orphans,
             )
         print_stats(net)
         _report_downstream(net, downstream)
@@ -111,32 +142,15 @@ def cmd_render(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
         _report_sinks(net, args)
-
-        edges = None
-        with phase("adjacency cache check", v):
-            key = cache_key(args.data_dir)
-            if not args.no_cache:
-                edges = load_edge_cache(args.data_dir, key)
-        if edges is not None:
-            print(f"Using cached adjacency ({len(edges)} edges).", file=sys.stderr)
-            with phase("river distances", v):
-                recompute_distances(edges, net)
+        if args.no_attach_orphans:
+            if ostats["orphans"]:
+                print(f"Orphans: {ostats['orphans']} catchments with no flowline, each "
+                      "left on its own (--no-attach-orphans)", file=sys.stderr)
         else:
-            print("Building adjacency …", file=sys.stderr)
-            with phase("adjacency", v):
-                edges = build_adjacency(
-                    catchments=catchments,
-                    comid_to_idx=net["comid_to_idx"],
-                    net=net,
-                    workers=args.workers,
-                )
-            if edges:
-                with phase("adjacency cache write", v):
-                    save_edge_cache(args.data_dir, key, edges)
+            print_orphan_stats(ostats)
 
-        if not edges:
-            print("No adjacency edges found. Check that catchments overlap the flowline network.", file=sys.stderr)
-            raise SystemExit(1)
+        with phase("river distances", v):
+            recompute_distances(edges, net)
 
         extent = None
         if bbox is not None:
@@ -183,7 +197,7 @@ def _report_downstream(net: dict, downstream) -> None:
             file=sys.stderr,
         )
         return
-    n_beyond = len(net["parent"]) - net["n_drawn"]
+    n_beyond = len(net["parent"]) - net["n_drawn"] - net.get("n_orphans", 0)
     n_cut = int(downstream["lengthkm"].isna().sum())
     print(
         f"Downstream: {n_cut} rivers leaving the box traced through "
@@ -347,6 +361,14 @@ def main() -> None:
             "Draw interior sinks (reaches NHDPlus marks terminal, away from "
             "the sea) as separate watersheds, instead of joining each to the "
             "nearest reach outside it with the straight-line gap added"
+        ),
+    )
+    rend_p.add_argument(
+        "--no-attach-orphans", action="store_true", default=False, dest="no_attach_orphans",
+        help=(
+            "Draw each catchment with no flowline as a separate watershed, "
+            "instead of attaching it to the neighbour it would spill into "
+            "(the lowest; WSHED-40)"
         ),
     )
     rend_p.add_argument(

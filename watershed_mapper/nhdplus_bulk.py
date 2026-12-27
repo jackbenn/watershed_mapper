@@ -10,6 +10,7 @@ locally:
 
     NHDSnapshot       → NHDFlowline, NHDWaterbody, NHDArea
     NHDPlusCatchment  → Catchment
+    NHDPlusAttributes → elevslope (a table: reach elevations, WSHED-40)
 
 VPU outlines come from the GlobalData archive's BoundaryUnit layer. File
 names carry version numbers that differ between VPUs, so they are found by
@@ -39,6 +40,10 @@ LAYERS = {
     "waterbodies": ("NHDSnapshot", "NHDWaterbody"),
     "areas":       ("NHDSnapshot", "NHDArea"),
     "catchments":  ("NHDPlusCatchment", "Catchment"),
+}
+# Tables kept from each archive (dBASE files with no geometry).
+TABLES = {
+    "elevation": ("NHDPlusAttributes", "elevslope"),
 }
 _SHP_PARTS = (".shp", ".shx", ".dbf", ".prj", ".cpg")
 _DONE = ".complete"
@@ -83,17 +88,21 @@ def _list_keys(prefix: str) -> list[str]:
         token = root.findtext(ns + "NextContinuationToken")
 
 
-def _extract(archive: str, basenames: list[str], dest: str) -> None:
-    """Extract the shapefiles named (without extension) from a 7z, flat into dest."""
+def _extract(archive: str, basenames: list[str], dest: str, table: bool = False) -> None:
+    """
+    Extract the shapefiles named (without extension) from a 7z, flat into
+    dest; with table, the dBASE tables of those names.
+    """
     import py7zr
 
-    wanted = {b.lower() + ext for b in basenames for ext in _SHP_PARTS}
+    parts, main = ((".dbf", ".cpg"), ".dbf") if table else (_SHP_PARTS, ".shp")
+    wanted = {b.lower() + ext for b in basenames for ext in parts}
     with py7zr.SevenZipFile(archive) as z:
         targets = [n for n in z.getnames() if os.path.basename(n).lower() in wanted]
         missing = {b for b in basenames
-                   if not any(os.path.basename(n).lower() == b.lower() + ".shp" for n in targets)}
+                   if not any(os.path.basename(n).lower() == b.lower() + main for n in targets)}
         if missing:
-            raise RuntimeError(f"{os.path.basename(archive)} has no {', '.join(sorted(missing))} shapefile")
+            raise RuntimeError(f"{os.path.basename(archive)} has no {', '.join(sorted(missing))}{main}")
         tmpdir = dest + ".extract"
         shutil.rmtree(tmpdir, ignore_errors=True)
         z.extract(path=tmpdir, targets=targets)
@@ -148,7 +157,11 @@ def _ensure(drainage: str, vpu: str, archive_kind: str) -> str:
     _download(f"{BUCKET}/{key}", archive)
     print(f"  Extracting …", file=sys.stderr, flush=True)
     names = [shp for kind, shp in LAYERS.values() if kind == archive_kind]
-    _extract(archive, names, dest)
+    tables = [t for kind, t in TABLES.values() if kind == archive_kind]
+    if names:
+        _extract(archive, names, dest)
+    if tables:
+        _extract(archive, tables, dest, table=True)
     os.remove(archive)
     open(os.path.join(dest, _DONE), "w").close()
     return dest
@@ -192,6 +205,31 @@ def read(layer: str, geom, vpus: list[tuple[str, str, str]]) -> "gpd.GeoDataFram
     if key in gdf.columns:
         gdf = gdf.drop_duplicates(key).reset_index(drop=True)
     return gdf
+
+
+def elevations(comids: set[int], vpus: list[tuple[str, str, str]]) -> "pd.Series":
+    """
+    Smoothed minimum elevation (m) of each reach among comids that the
+    given VPUs describe, indexed by comid: MINELEVSMO from elevslope, which
+    NHDPlus gives in centimetres.
+    """
+    import pandas as pd
+    import pyogrio
+
+    archive_kind, table = TABLES["elevation"]
+    parts = []
+    for drainage, vpu, _ in vpus:
+        path = os.path.join(_ensure(drainage, vpu, archive_kind), table + ".dbf")
+        d = pyogrio.read_dataframe(path, read_geometry=False)
+        d.columns = [c.lower() for c in d.columns]
+        d = d[d["comid"].isin(comids)]
+        parts.append(pd.Series(d["minelevsmo"].to_numpy(dtype=float) / 100.0,
+                               index=d["comid"].astype("int64").to_numpy()))
+    if not parts:
+        return pd.Series(dtype=float)
+    s = pd.concat(parts)
+    s = s[s > -9000]          # -9998 marks a missing value
+    return s[~s.index.duplicated()].rename("minelev_m").rename_axis("comid")
 
 
 # ── Catchment outlines ───────────────────────────────────────────────────────

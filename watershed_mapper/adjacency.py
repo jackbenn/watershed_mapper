@@ -9,7 +9,12 @@ Steps
 2. Keep each pair once, with the lower comid on the left.
 3. Extract shared boundary geometry via polygon boundary intersection, and
    merge its segments into whole lines.
-4. Compute the river distance for each pair.
+4. Compute the river distance for each pair, once the network is built
+   (recompute_distances).
+
+Every catchment takes part, including those with no flowline (WSHED-40):
+their borders decide where they attach to the tree, so adjacency comes
+before the network.
 
 Waterbodies play no part here: borders running into a lake are kept whole,
 and the renderer's lake fill, drawn over the lines, hides the part in water.
@@ -113,20 +118,16 @@ def _shared_boundaries(boundaries: np.ndarray, a: np.ndarray, b: np.ndarray) -> 
 
 def build_adjacency(
     catchments: "gpd.GeoDataFrame",
-    comid_to_idx: dict[int, int],
-    net: dict,
     workers: int | None = None,
 ) -> list[AdjEdge]:
     """
-    Build the list of adjacent catchment pairs with shared boundary geometry
-    and river distances.
+    Build the list of adjacent catchment pairs with shared boundary geometry.
+    Distances are left inf: set them with recompute_distances.
 
     Parameters
     ----------
     catchments        : GeoDataFrame with featureid (int) and geometry columns;
                         featureids are assumed unique
-    comid_to_idx      : comid → network index mapping (from build_network)
-    net               : network dict (from build_network)
     workers           : threads for the spatial query and the intersections
                         (default: one per core; 1 runs serially)
 
@@ -135,15 +136,12 @@ def build_adjacency(
     list of AdjEdge, ordered by (comid_a, comid_b)
     """
     import shapely
-    from .network import river_distances
 
     if workers is None:
         workers = default_workers()
 
-    # ── Filter catchments to those in the network ─────────────────────────
-    cat = catchments[catchments["featureid"].isin(comid_to_idx)]
-    fids = cat["featureid"].to_numpy().astype(np.int64)
-    geoms = cat.geometry.to_numpy()
+    fids = catchments["featureid"].to_numpy().astype(np.int64)
+    geoms = catchments.geometry.to_numpy()
 
     # ── Spatial query: pairs that touch (share a boundary) ────────────────
     print(f"  Finding touching catchments ({workers} worker{'s' if workers != 1 else ''}) …",
@@ -178,7 +176,6 @@ def build_adjacency(
     for i in np.flatnonzero(~shapely.is_missing(shared) & ~shapely.is_empty(shared)):
         fid_a, fid_b = int(fids[left[i]]), int(fids[right[i]])
         edges.append(AdjEdge(comid_a=fid_a, comid_b=fid_b, geom=shared[i], river_dist=np.inf))
-    recompute_distances(edges, net)
 
     print(f"  Built {len(edges)} adjacency edges.", flush=True)
     return edges
@@ -189,7 +186,7 @@ def recompute_distances(edges: list[AdjEdge], net: dict) -> None:
     Set each edge's river_dist from net, in place.
 
     The cache stores edges keyed on the source files only, so distances that
-    depend on render options (sink attachment) must be refreshed on load.
+    depend on render options (sink and orphan attachment) are set here.
     """
     from .network import river_distances
 
@@ -211,7 +208,7 @@ def distances_array(edges: list[AdjEdge]) -> np.ndarray:
 
 # Bump when AdjEdge or build_adjacency changes in a way that alters its output,
 # so caches written by older code are rebuilt rather than reused.
-CACHE_VERSION = 3  # 3: shared boundaries line-merged
+CACHE_VERSION = 4  # 3: shared boundaries line-merged; 4: every catchment (WSHED-40)
 CACHE_FILENAME = "adjacency.pkl"
 _SOURCE_FILES = ("flowlines.gpkg", "catchments.gpkg")
 

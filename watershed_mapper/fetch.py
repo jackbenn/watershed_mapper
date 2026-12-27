@@ -18,13 +18,17 @@ downstream.csv    — where rivers leaving the box go: rows of comid, tocomid,
                     for the reaches inside the box, which flowlines.gpkg has)
 areas.gpkg        — NHDArea water polygons (sea, bays, wide rivers) with
                     ftype, fcode, areasqkm
+elevation.csv     — comid, minelev_m: each reach's smoothed minimum
+                    elevation, from the bulk files' elevslope table; decides
+                    where catchments with no flowline spill (WSHED-40)
 forks.csv         — the water links the comid/tocomid tree leaves out: rows of
                     comid, upcomid, one per minor branch of a fork (VAA
                     divergence = 2) and reach flowing into that fork (WSHED-41)
 
 Running `fetch` again on an older directory adds whatever is missing: areas.gpkg,
-downstream.csv, and the sink columns in flowlines.gpkg (the last two from
-the cached VAA, with no new download).
+downstream.csv, forks.csv, elevation.csv and the sink columns in
+flowlines.gpkg (all but elevation.csv from the cached VAA, with no new
+download).
 """
 
 from __future__ import annotations
@@ -80,6 +84,7 @@ def fetch_region(
         _upgrade_flowlines(fl_path, pynhd)
         _upgrade_downstream(output_dir, pynhd)
         _upgrade_forks(output_dir, pynhd)
+        _upgrade_elevation(output_dir)
         return
 
     if huc is not None:
@@ -130,6 +135,7 @@ def fetch_region(
     downstream = _downstream_reaches(flowlines, vaa)
     _write_downstream(output_dir, downstream)
     _write_forks(output_dir, _fork_links(_all_comids(flowlines, downstream), vaa))
+    _write_elevation(output_dir, _reach_elevations(flowlines, downstream, vpus))
     flowlines.to_file(fl_path,   driver="GPKG")
     catchments.to_file(cat_path, driver="GPKG")
     waterbodies.to_file(wb_path, driver="GPKG")
@@ -361,6 +367,58 @@ def load_forks(output_dir: str) -> "Optional[pd.DataFrame]":
     if not os.path.exists(path):
         return None
     return pd.read_csv(path, dtype={"comid": "int64", "upcomid": "int64"})
+
+
+ELEVATION_FILENAME = "elevation.csv"
+
+
+def _write_elevation(output_dir: str, elev: "pd.Series") -> None:
+    path = os.path.join(output_dir, ELEVATION_FILENAME)
+    tmp = path + ".tmp"
+    elev.to_frame().to_csv(tmp)
+    os.replace(tmp, path)
+    print(f"  Elevations for {len(elev)} reaches → {path!r}", file=sys.stderr)
+
+
+def _reach_elevations(flowlines, downstream, vpus) -> "pd.Series":
+    """
+    Minimum elevation (m) of every reach the network is built from. NHDPlus
+    gives none for Coastline reaches; they are at sea level.
+    """
+    import pandas as pd
+    from . import nhdplus_bulk as bulk
+
+    elev = bulk.elevations(_all_comids(flowlines, downstream), vpus)
+    if "ftype" in flowlines.columns:
+        coast = flowlines.loc[flowlines["ftype"] == "Coastline", "comid"].astype("int64")
+        coast = coast[~coast.isin(elev.index)]
+        elev = pd.concat([elev, pd.Series(0.0, index=coast.to_numpy())]).rename_axis("comid")
+    return elev.rename("minelev_m")
+
+
+def _upgrade_elevation(output_dir: str) -> None:
+    """Write elevation.csv for a data directory from an older version."""
+    import geopandas as gpd
+    from shapely.geometry import box
+    from . import nhdplus_bulk as bulk
+
+    if os.path.exists(os.path.join(output_dir, ELEVATION_FILENAME)):
+        return
+    print("Adding reach elevations from the NHDPlusV2 attribute tables …", file=sys.stderr)
+    flowlines = gpd.read_file(os.path.join(output_dir, "flowlines.gpkg"))
+    vpus = bulk.vpus_for(box(*flowlines.to_crs("EPSG:4326").total_bounds))
+    _write_elevation(output_dir, _reach_elevations(flowlines, load_downstream(output_dir), vpus))
+
+
+def load_elevation(output_dir: str) -> "Optional[pd.Series]":
+    """elevation.csv as a Series of metres by comid, or None if this directory predates it."""
+    import pandas as pd
+
+    path = os.path.join(output_dir, ELEVATION_FILENAME)
+    if not os.path.exists(path):
+        return None
+    d = pd.read_csv(path, dtype={"comid": "int64", "minelev_m": "float64"})
+    return pd.Series(d["minelev_m"].to_numpy(), index=d["comid"].to_numpy())
 
 
 # ── Column normalisation ──────────────────────────────────────────────────────

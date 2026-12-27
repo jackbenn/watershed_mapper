@@ -573,6 +573,7 @@ def build_network(
     downstream: "Optional[pd.DataFrame]" = None,
     forks: "Optional[pd.DataFrame]" = None,
     water: "Optional[gpd.GeoDataFrame]" = None,
+    orphans: "Optional[pd.DataFrame]" = None,
 ) -> dict:
     """
     Build the reach tree from NHDPlus flowline topology.
@@ -593,6 +594,10 @@ def build_network(
                    it only shoreline links are added.
     water        : waterbodies and areas (ftype column), to find the sea
                    (WSHED-30). Without it only Coastline reaches are sea.
+    orphans      : rows (comid, tocomid, lengthkm) for the catchments with
+                   no flowline (WSHED-40; see orphans.py). They come after
+                   the downstream reaches in index order, and like them have
+                   no geometry; tocomid 0 makes an orphan its own outlet.
 
     Returns
     -------
@@ -607,7 +612,8 @@ def build_network(
         LOG           : int
         sinks         : dict from find_sink_attachments, or None if not run
         n_drawn       : int — reaches 0..n_drawn-1 are the flowlines; the
-                        rest come from downstream
+                        rest come from downstream, then the orphans
+        n_orphans     : int — the last n_orphans reaches are orphans
         links         : dict from find_links
         sea           : dict from build_sea
     """
@@ -629,6 +635,17 @@ def build_network(
         lengths = np.concatenate([lengths, beyond["lengthkm"].to_numpy(dtype=np.float64)])
         for k, c in enumerate(beyond["comid"]):
             comid_to_idx[int(c)] = n_drawn + k
+
+    n_orphans = 0
+    if orphans is not None and len(orphans):
+        orphans = orphans[~orphans["comid"].isin(comid_to_idx)]
+        base = len(comids)
+        comids = np.concatenate([comids, orphans["comid"].to_numpy(dtype=np.int64)])
+        tocomids = np.concatenate([tocomids, orphans["tocomid"].to_numpy(dtype=np.int64)])
+        lengths = np.concatenate([lengths, orphans["lengthkm"].to_numpy(dtype=np.float64)])
+        for k, c in enumerate(orphans["comid"]):
+            comid_to_idx[int(c)] = base + k
+        n_orphans = len(orphans)
 
     n = len(comids)
     idx_to_comid = comids.astype(np.int64)
@@ -669,6 +686,7 @@ def build_network(
         "LOG":            LOG,
         "sinks":          sinks,
         "n_drawn":        n_drawn,
+        "n_orphans":      n_orphans,
     }
     net["links"] = find_links(flowlines, forks, net)
     net["sea"] = build_sea(flowlines, water, net)

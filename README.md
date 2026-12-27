@@ -72,7 +72,7 @@ sea), line widths, Chaikin smoothing and the adjacency cache key.
 
 - **The data.** `fetch` downloads NHDPlus from EPA's bulk files, so it needs
   the network the first time for each region. It writes GeoPackages to the `--output`
-  directory (`data/` by default), with `downstream.csv` and `forks.csv` beside them, and
+  directory (`data/` by default), with `downstream.csv`, `forks.csv` and `elevation.csv` beside them, and
   `render` caches the adjacency graph there as `adjacency.pkl`. All are
   ignored by git. `render` needs nothing outside that directory.
 - **The download cache.** The first `fetch` creates `cache/` in the current
@@ -92,8 +92,9 @@ Download and cache NHDPlus flowlines, catchments, waterbodies, and water
 area polygons (sea, bays, wide rivers) for a region. Data is written to
 GeoPackage files; subsequent runs skip the download. Running the same `fetch`
 again on a directory from an older version adds only what is missing: the
-`areas.gpkg` file, `downstream.csv`, `forks.csv`, and the sink attributes in
-`flowlines.gpkg` (all but the first from the cached VAA, so no new download).
+`areas.gpkg` file, `downstream.csv`, `forks.csv`, the sink attributes in
+`flowlines.gpkg` (these three from the cached VAA, so no new download), and
+`elevation.csv` (from each region's attribute tables, about 25 MB each).
 
 ```bash
 watershed-mapper fetch (--huc HUC | --bbox LON_MIN LAT_MIN LON_MAX LAT_MAX) [--output DIR]
@@ -138,6 +139,7 @@ watershed-mapper render DATA_DIR [OPTIONS]
 | `--bbox W S E N` | — | Render only this WGS-84 box (same form as `fetch --bbox`). Line-width defaults are recomputed from the edges in view, so a crop shows finer structure rather than magnifying the full map |
 | `--crs CRS` | auto | Rendering projection, as an EPSG code or PROJ string. Default: Albers Equal Area centred on the data (or the `--bbox` view), so north is up |
 | `--no-attach-sinks` | off | Draw interior sinks as separate watersheds, ringed at full weight, instead of joining each to the nearest outside reach (see [Interior sinks](#interior-sinks)) |
+| `--no-attach-orphans` | off | Draw each catchment with no flowline as a separate watershed, instead of attaching it where it would spill (see [Catchments with no flowline](#catchments-with-no-flowline)) |
 | `--workers N` | one per core | Threads for building the adjacency graph; 1 runs serially |
 | `--no-cache` | off | Rebuild the adjacency graph even when a valid cache exists |
 | `--verbose`, `-v` | off | Print per-phase timing and the data bounds to stderr. The bounds line is in the form `--bbox` takes, so it can be copied and tweaked |
@@ -244,6 +246,32 @@ really go (see [Rivers leaving the box](#rivers-leaving-the-box)). `-v` lists ev
 
 Making these borders finite shifts the percentile-based threshold, so a map
 with many sinks lightens slightly overall.
+
+### Catchments with no flowline
+
+NHDPlus also has catchments with no flowline in them at all: closed
+depressions, lava plains, playas. They are common in dry country: about
+1,000 of them, 23,000 km², across Washington, Oregon and Idaho, most of
+them on the Snake River Plain and in Oregon's high desert. `render`
+attaches each to the neighbour it would spill into if it filled, the lowest
+one, by priority-flood over the catchments that touch:
+
+- Every border between a network catchment and an orphan is a candidate,
+  at the elevation of that catchment's reach (`elevation.csv`: NHDPlus's
+  smoothed minimum elevation).
+- The lowest candidate wins: the orphan joins the tree there, at the
+  straight-line distance from its centre to that reach, and takes that
+  level. Its borders with other orphans become candidates at the same
+  level, so an orphan surrounded by orphans spills through them.
+- Ties go to the longest shared border, and corners do not count. Without
+  `elevation.csv` every level is equal, so orphans attach by longest border
+  alone.
+- A group of orphans that touches no network catchment is rooted at its
+  largest member, so it is drawn as one closed basin.
+
+Any choice of neighbour closes the heavy lines that used to stop at an
+orphan; the rule decides which way round it the divide runs, which matters
+for large groups. `--no-attach-orphans` leaves each one on its own.
 
 ### Forks and canals
 
