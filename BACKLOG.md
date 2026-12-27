@@ -1135,7 +1135,7 @@ Jack labelled variants.
 - **Depends on:** none
 - **Tags:** algorithm, bug
 - **Related:** WSHED-29, WSHED-34
-- **Commits:** 25332e6
+- **Commits:** 25332e6, b77eb0e
 
 `build_adjacency` keeps only catchments whose featureid is a reach in the
 network. NHDPlus also has catchments with a negative featureid and no
