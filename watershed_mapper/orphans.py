@@ -114,7 +114,7 @@ def find_orphan_attachments(
     level = np.zeros(n)
     have_elev = elevation is not None and len(elevation) > 0
     if have_elev:
-        level = pd.Series(fids).map(elevation).to_numpy(dtype=np.float64)
+        level = pd.Series(fids).map(elevation).to_numpy(dtype=np.float64, copy=True)
         # A network catchment with no elevation (its reach lies in a VPU
         # that was not downloaded) is a last resort.
         level[np.isnan(level) & ~is_orphan] = np.inf
