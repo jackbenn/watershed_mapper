@@ -1129,12 +1129,13 @@ Jack labelled variants.
 
 ## [WSHED-40] Catchments with no flowline are dropped, cutting heavy borders short
 
-- **Status:** idea
+- **Status:** active
 - **Priority:** unknown
-- **Size:** session
+- **Size:** multi
 - **Depends on:** none
 - **Tags:** algorithm, bug
 - **Related:** WSHED-29, WSHED-34
+- **Commits:** 25332e6
 
 `build_adjacency` keeps only catchments whose featureid is a reach in the
 network. NHDPlus also has catchments with a negative featureid and no
@@ -1155,9 +1156,59 @@ full weight, as other closed basins are with `--no-attach-sinks`), or attach
 each to a neighbour as WSHED-29 attaches sinks; the second is the same
 question WSHED-34 asks about closed basins.
 
+**Chosen rule (2026-12-21, Jack): fill and spill.** A no-flowline catchment
+(an *orphan*) is treated as a depression that, if it filled, would overflow
+into its lowest neighbour. Orphans are attached by priority-flood (Barnes et
+al. 2014) over the catchment adjacency graph:
+
+- A queue holds attached catchments keyed by elevation, lowest first; it
+  starts with every network catchment, at its reach's smoothed minimum
+  elevation (`MINELEVSMO` from `elevslope.dbf` in each VPU's
+  NHDPlusAttributes archive, 23 MB for VPU 17).
+- Pop the lowest; attach each unattached orphan next to it, and push the
+  orphan at its parent's elevation (the level at which it spills). Ties go
+  to the neighbour with the longest shared boundary. Neighbours meeting
+  only at a corner are not ways out. Coastline reaches, which NHDPlus gives
+  no elevation, are at 0 m.
+- An orphan becomes a virtual reach in the tree, a child of its parent's
+  reach, with length the straight-line gap from its centroid to the parent
+  reach (to the parent's centroid if that is an orphan), as sinks are
+  charged (WSHED-29). The distance
+  code then needs no special case, and borders between orphans get real
+  weights.
+- Orphan groups that touch no network catchment stay closed basins, drawn
+  at full weight.
+
+Recursion falls out of the queue: an orphan surrounded by orphans is
+attached once one of them is. Any attachment closes the heavy lines; the
+rule decides which way round an orphan the divide runs, which matters for
+large groups (the Snake River Plain: 1,161 orphans, 28,000 km² in
+`data/pnw`). Closed basins with sinks (WSHED-34) could later go through the
+same pass.
+
 ### Acceptance criteria
-- [ ] Borders of no-flowline catchments are drawn
-- [ ] Their weight follows a stated rule, chosen with Jack
+- [x] Borders of no-flowline catchments are drawn
+- [x] Their weight follows a stated rule, chosen with Jack (fill and spill, above)
+- [x] `fetch` writes reach elevations; data fetched before this still renders (orphans then attach by longest shared boundary alone)
+- [x] An orphan surrounded only by orphans is attached; one with no network neighbour stays a closed basin
+- [x] Tests cover spill to the lower neighbour, recursion and the tie-break
+- [ ] Banks Lake (`data/washington`) and the Snake River Plain (`data/pnw`) shown to Jack before and after
+
+### Notes
+
+- 2026-12-21: Jack chose fill and spill with virtual reaches and longest shared boundary as tie-break; started.
+- 2026-12-21: Implemented: `orphans.py`, `elevation.csv` from
+  each VPU's `elevslope.dbf` (`fetch` adds it to old directories), adjacency
+  over every catchment (cache v4, built before the network),
+  `--no-attach-orphans`, 5 tests. `data/washington`: 186 orphans, 1,732 km².
+  `data/pnw`: 1,033 orphans, 23,512 km², 718 decided by elevation; attaching
+  takes 6 s. Before/after views in `renders/wshed40/`.
+- 2026-12-21: Open: on the Snake River Plain the Big Lost / Little Lost /
+  Birch Creek sinks (5,157 km² ending at 23241390, 1,455 m) found no reach
+  within 50 km, because the plain around them is orphans, so they stay a
+  closed basin and their border across the plain is now drawn at full
+  weight. Letting a sink attach through attached orphans would join them to
+  the Snake; that is the WSHED-34 question.
 
 ## [WSHED-41] River distance across divergences (split rivers and canals)
 
