@@ -24,25 +24,36 @@ from a fetch of `--bbox -123 45 -119 48`.*
 
 ### Setup
 
-Requires Python 3.10+; if `python3 --version` is older, name a newer
-interpreter (`python3.12`) in its place. Dependencies include numpy,
-matplotlib, geopandas, shapely, pyproj, pynhd and py7zr; `pip` installs them all from
-`pyproject.toml`.
+Requires Python 3.10+; `.python-version` pins 3.14. Dependencies include
+numpy, matplotlib, geopandas, shapely, pyproj, pynhd and py7zr, all installed
+from `pyproject.toml`. With [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv venv
+source .venv/bin/activate
+uv pip install --only-binary :all: -e '.[dev]'
+```
+
+Without uv, name a Python of 3.10 or later (`python3.14`) in place of
+`python3` if yours is older:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .
+pip install --only-binary :all: -e '.[dev]'
 ```
 
-On Apple Silicon, use a native arm64 Python (e.g. Homebrew's
-`/opt/homebrew/bin/python3.10`). An Intel (x86_64) build running under Rosetta,
-such as an older Anaconda install, reports itself as macOS 10.16, so pip finds
-no pyproj wheel and fails trying to compile it ("proj executable not found").
-Check with `python3 -c "import platform; print(platform.machine())"`, which
-should print `arm64`.
+`--only-binary :all:` makes the installer take the newest version that has a
+prebuilt wheel. Without it, on macOS 14 it picks netcdf4 and rasterio
+releases whose wheels need macOS 15, and fails trying to compile them. The
+`dev` extra adds pytest.
 
-A conda env works the same way, provided it is arm64 (see above).
+On Apple Silicon, use a native arm64 Python (uv's are). An Intel (x86_64)
+build running under Rosetta, such as an older Anaconda install, reports itself
+as macOS 10.16, so pip finds no pyproj wheel and fails trying to compile it
+("proj executable not found"). Check with
+`python3 -c "import platform; print(platform.machine())"`, which should print
+`arm64`.
 
 ### Run
 
@@ -60,7 +71,6 @@ option is under [Usage](#usage).
 ### Test
 
 ```bash
-pip install -e '.[dev]'
 pytest
 ```
 
